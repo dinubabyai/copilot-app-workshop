@@ -1,0 +1,29 @@
+{
+  "defaultPrefix": "workshop-",
+  "repos": {
+    "api": {
+      "name": "flight-ops-api",
+      "source": "sample-app/flight-ops-api",
+      "description": "Copilot app workshop: flight operations API (TypeScript, Express)"
+    },
+    "web": {
+      "name": "flight-ops-web",
+      "source": "sample-app/flight-ops-web",
+      "description": "Copilot app workshop: flight operations departures board (React, Vite)"
+    }
+  },
+  "prompts": {
+    "fusionPlan": "Read issue #1 (BRD FOPS-API-001: conflict-aware gate options) in this repository, and AGENTS.md. Do not write any code yet. Produce an implementation plan: the files you would change, the exact response shape, how you will reuse the existing 45-minute gate rule instead of copying it, the tests you will write from the acceptance criteria, and any open questions or ambiguities in the BRD.",
+    "fusionImplement": "Implement the plan for issue #1. Follow AGENTS.md and .github/copilot-instructions.md. Make npm run lint, npm run typecheck, npm test and npm run build pass, update docs/openapi.yaml and the README endpoint table, then open a pull request whose description says 'Closes #1'.",
+    "cloudHandover": "Implement issue #2 (BRD FOPS-API-002: shift handover report). Follow AGENTS.md and .github/copilot-instructions.md exactly: zod validation, logic in a service, tests that use queue.drain() instead of sleeps, no passenger data in responses or logs, and docs/openapi.yaml plus the README endpoint table updated. Make npm run lint, npm run typecheck, npm test and npm run build pass, then open a pull request whose description says 'Closes #2'.",
+    "cloudBugInstructions": "Follow the business rules in the issue exactly. Update the OpenAPI description. If you change an existing test, add a comment saying why. Run npm run lint, npm run typecheck, npm test and npm run build before you open the pull request.",
+    "fixPullRequest": "Fix the failing CI checks and address every review comment on this pull request. Keep the tests as they are: the endpoint must answer 202 and queue a BOARDING notification. Fix the code, not the tests. Push to the same branch, and reply on each review comment with what you changed.",
+    "localDigest": "Summarize this repository's open pull requests and open issues labelled 'priority: high'. For each pull request say whether CI is passing, whether it has unresolved review comments, and what is blocking it. Finish with the one thing I should do first today. Keep it under 15 lines.",
+    "cloudTriage": "A new issue was opened. Read it together with AGENTS.md. Post ONE comment that says: (1) whether it is a bug, a BRD or an enhancement, (2) which files in this repository are most likely involved, (3) whether it has testable acceptance criteria, and (4) up to three questions the author should answer before work starts. Do not change any code and do not open a pull request.",
+    "project": "Goal: ship delay reasons end to end across the API and web repositories. Use the rollout notes in this project's Library (delay-reason-rollout.md), API issue #4 (BRD FOPS-API-003) and web issue #1 (BRD FOPS-WEB-004). Start one session per repository, API first because the web work depends on its contract. Each session must open a pull request with passing CI whose description says 'Closes #<issue>'. Do not merge anything. Report back with the pull request links and anything that needs my decision.",
+    "canvas": "/create-canvas Build a repo-scoped canvas named 'Delay desk' for this repository. It shows every delayed flight from the running API (GET http://localhost:3000/api/flights?status=DELAYED) as a table with flight number, destination, gate and delay minutes, sorted by delay with the longest first. Highlight rows with a delay over 60 minutes in red. Add a Refresh button. Make it read-only, keep the API key out of the page, and tell me how to start the API so the canvas has data."
+  },
+  "automations": {
+    "localDigest": { "name": "Morning ops digest", "trigger": "manual", "time": "08:30", "prompt": "localDigest" }
+  }
+}

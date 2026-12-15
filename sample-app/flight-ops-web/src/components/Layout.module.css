@@ -1,0 +1,125 @@
+.skipLink {
+  position: absolute;
+  left: 16px;
+  top: -64px;
+  z-index: 100;
+  background: var(--color-surface);
+  color: var(--color-aubergine);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+  transition: top 0.15s ease;
+}
+
+.skipLink:focus {
+  top: 12px;
+}
+
+.header {
+  background: linear-gradient(120deg, var(--color-brand) 0%, var(--color-brand-dark) 55%, var(--color-aubergine) 100%);
+  color: #fff;
+  border-bottom: 3px solid var(--color-gold);
+}
+
+.headerInner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 68px;
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: #fff;
+  text-decoration: none;
+}
+
+.logo {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.brandText {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+
+.brandName {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.brandSub {
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-gold-soft);
+}
+
+.nav ul {
+  display: flex;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.navLink {
+  display: inline-block;
+  color: #fff;
+  text-decoration: none;
+  font-weight: 500;
+  padding: 8px 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}
+
+.navLink:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.navLink[aria-current='page'] {
+  background: #fff;
+  color: var(--color-brand-dark);
+}
+
+.headerMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.main {
+  padding: 28px 0 56px;
+  min-height: calc(100vh - 140px);
+}
+
+.footer {
+  border-top: 1px solid var(--color-border);
+  padding: 20px 0;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+}
+
+@media (max-width: 480px) {
+  .headerInner {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .navLink {
+    padding: 6px 10px;
+    font-size: 0.9rem;
+  }
+}

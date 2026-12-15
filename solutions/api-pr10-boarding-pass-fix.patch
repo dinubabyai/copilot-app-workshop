@@ -1,0 +1,59 @@
+diff --git a/README.md b/README.md
+index 506e1ae..fd79bad 100644
+--- a/README.md
++++ b/README.md
+@@ -56,6 +56,7 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ | GET | `/api/gates` | – | Gates with their flights |
+ | GET | `/api/stats/on-time` | – | On-time performance |
+ | GET | `/api/bookings/:pnr` | – | Passenger self-service lookup (masked name) |
++| POST | `/api/bookings/:pnr/boarding-pass/resend` | key | Re-send the boarding pass on the passenger's preferred channels (202) |
+ | GET | `/api/passengers?name=` | key | Passenger search |
+ | GET | `/api/notifications` | key | Outbound passenger notifications |
+ | GET | `/api/ops-alerts` | key | Delay alerts raised for operations |
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..698e0d0 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -261,3 +261,14 @@ paths:
+       security: [{ apiKey: [] }]
+       responses:
+         '200': { description: Alerts }
++  /bookings/{pnr}/boarding-pass/resend:
++    post:
++      summary: Re-send the boarding pass on the passenger's preferred channels
++      security: [{ apiKey: [] }]
++      parameters:
++        - { name: pnr, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9]{6}$' } }
++      responses:
++        '202': { description: Notifications queued, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { queued: { type: integer } } } } } } } }
++        '400': { $ref: '#/components/responses/Error' }
++        '401': { $ref: '#/components/responses/Error' }
++        '404': { $ref: '#/components/responses/Error' }
+diff --git a/src/routes/operations.ts b/src/routes/operations.ts
+index 16eefd1..1cc5f25 100644
+--- a/src/routes/operations.ts
++++ b/src/routes/operations.ts
+@@ -54,19 +54,19 @@ export function operationsRoutes(deps: {
+   });
+ 
+   router.post('/bookings/:pnr/boarding-pass/resend', deps.requireApiKey, (req, res) => {
+-    const pnr = req.params.pnr as string;
++    const { pnr } = parseParams(pnrParam, req);
+     const passenger = deps.repos.passengers.findByPnr(pnr);
+     if (!passenger) throw notFound(`Booking ${pnr}`);
+ 
+-    deps.logger.info(`Resending boarding pass to ${passenger.name} (PNR ${pnr})`);
++    deps.logger.info('boarding_pass.resend_requested', { flightNumber: passenger.flightNumber });
+     const queued = deps.queue.enqueue({
+       passenger,
+       flightNumber: passenger.flightNumber,
+-      kind: 'GATE_CHANGE',
++      kind: 'BOARDING',
+       message: `Your boarding pass for ${passenger.flightNumber} (seat ${passenger.seat}) has been re-sent.`,
+     });
+ 
+-    res.json({ data: { queued: queued.length } });
++    res.status(202).json({ data: { queued: queued.length } });
+   });
+ 
+   return router;

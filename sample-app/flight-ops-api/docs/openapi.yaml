@@ -1,0 +1,263 @@
+openapi: 3.0.3
+info:
+  title: flight-ops-api
+  version: 0.1.0
+  description: Fictional Air India flight operations API (DEL Terminal 3 departures). All timestamps are ISO-8601 UTC.
+servers:
+  - url: http://localhost:3000/api
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+  parameters:
+    FlightNumber:
+      name: flightNumber
+      in: path
+      required: true
+      schema: { type: string, pattern: '^AI-?\d{2,4}$', example: AI-503 }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string }
+            details: {}
+    Airport:
+      type: object
+      properties:
+        code: { type: string, example: BLR }
+        city: { type: string, example: Bengaluru }
+        airport: { type: string, example: Kempegowda International }
+    FlightStatus:
+      type: string
+      enum: [SCHEDULED, BOARDING, DELAYED, DEPARTED, CANCELLED, ARRIVED]
+    Flight:
+      type: object
+      properties:
+        id: { type: string, example: AI-503-2026-12-16 }
+        flightNumber: { type: string, example: AI-503 }
+        airline: { type: string, enum: [Air India] }
+        origin: { $ref: '#/components/schemas/Airport' }
+        destination: { $ref: '#/components/schemas/Airport' }
+        scheduledDeparture: { type: string, format: date-time }
+        estimatedDeparture: { type: string, format: date-time }
+        scheduledArrival: { type: string, format: date-time }
+        estimatedArrival: { type: string, format: date-time }
+        terminal: { type: string, example: T3 }
+        gate: { type: string, example: '12' }
+        status: { $ref: '#/components/schemas/FlightStatus' }
+        delayMinutes: { type: integer, example: 40 }
+        aircraft:
+          type: object
+          properties:
+            type: { type: string, example: A320neo }
+            registration: { type: string, example: VT-EXN }
+        updatedAt: { type: string, format: date-time }
+    FlightEvent:
+      type: object
+      properties:
+        id: { type: string }
+        flightNumber: { type: string }
+        type: { type: string, enum: [STATUS_CHANGED, GATE_CHANGED, DELAY_UPDATED, BOARDING_STARTED] }
+        message: { type: string }
+        occurredAt: { type: string, format: date-time }
+    Passenger:
+      type: object
+      description: Contains PII. Only returned to authenticated operations staff.
+      properties:
+        id: { type: string }
+        name: { type: string, example: Priya Nair }
+        pnr: { type: string, example: X7K2PQ }
+        flightNumber: { type: string }
+        seat: { type: string, example: 12A }
+        cabin: { type: string, enum: [ECONOMY, PREMIUM_ECONOMY, BUSINESS, FIRST] }
+        loyaltyTier: { type: string, enum: [NONE, SILVER, GOLD, PLATINUM] }
+        contact:
+          type: object
+          properties:
+            email: { type: string }
+            phone: { type: string }
+        notificationPreferences:
+          type: object
+          properties:
+            channels: { type: array, items: { type: string, enum: [sms, email, push] } }
+            language: { type: string, enum: [en, hi] }
+    Notification:
+      type: object
+      properties:
+        id: { type: string }
+        passengerId: { type: string }
+        flightNumber: { type: string }
+        channel: { type: string, enum: [sms, email, push] }
+        kind: { type: string, enum: [GATE_CHANGE, DELAY, CANCELLATION, BOARDING] }
+        message: { type: string }
+        status: { type: string, enum: [QUEUED, SENT, FAILED] }
+        attempts: { type: integer }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time }
+    OnTimeStats:
+      type: object
+      properties:
+        total: { type: integer }
+        onTime: { type: integer }
+        delayed: { type: integer }
+        cancelled: { type: integer }
+        onTimePercentage: { type: number }
+        averageDelayMinutes: { type: integer }
+paths:
+  /health:
+    get:
+      summary: Liveness and schema version
+      responses:
+        '200': { description: OK }
+  /flights:
+    get:
+      summary: List today's departures
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/FlightStatus' } }
+        - { name: gate, in: query, schema: { type: string, example: '12' } }
+        - { name: destination, in: query, schema: { type: string, example: BLR } }
+        - { name: q, in: query, description: Free text (flight number or city), schema: { type: string, maxLength: 40 } }
+      responses:
+        '200':
+          description: Flights ordered by scheduled departure
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Flight' } }
+                  meta:
+                    type: object
+                    properties:
+                      count: { type: integer }
+                      generatedAt: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/Error' }
+  /flights/{flightNumber}:
+    get:
+      summary: Get one flight
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      responses:
+        '200': { description: The flight, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Flight' } } } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /flights/{flightNumber}/events:
+    get:
+      summary: Flight event timeline
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      responses:
+        '200': { description: Events, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/FlightEvent' } } } } } } }
+  /flights/{flightNumber}/status:
+    patch:
+      summary: Update flight status (operations)
+      security: [{ apiKey: [] }]
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/FlightStatus' }
+                delayMinutes: { type: integer, minimum: 0, maximum: 1440, description: Required when status is DELAYED }
+      responses:
+        '200': { description: Updated flight }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { description: Illegal status transition }
+  /flights/{flightNumber}/gate:
+    patch:
+      summary: Change gate and notify passengers (operations)
+      security: [{ apiKey: [] }]
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [gate]
+              properties:
+                gate: { type: string, example: '16' }
+                force: { type: boolean, description: Override the 45-minute gate turnaround conflict check }
+      responses:
+        '200': { description: Updated flight; meta.notificationsQueued is the number of passenger notifications }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { description: Gate occupied or flight already departed }
+  /flights/{flightNumber}/passengers:
+    get:
+      summary: Passenger manifest (operations)
+      security: [{ apiKey: [] }]
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      responses:
+        '200': { description: Passengers, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Passenger' } } } } } } }
+  /flights/{flightNumber}/manifest.csv:
+    get:
+      summary: Passenger manifest as CSV (operations)
+      security: [{ apiKey: [] }]
+      parameters: [{ $ref: '#/components/parameters/FlightNumber' }]
+      responses:
+        '200': { description: CSV with seat, boarding_pass_name, pnr, cabin, loyalty_tier, content: { text/csv: {} } }
+  /gates:
+    get:
+      summary: Gates with today's flights
+      responses:
+        '200': { description: Gates }
+  /gates/{gate}/schedule:
+    get:
+      summary: Upcoming departures from one gate, by estimated departure
+      parameters:
+        - { name: gate, in: path, required: true, schema: { type: string, example: '12' } }
+      responses:
+        '200': { description: Remaining departures at the gate }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /stats/on-time:
+    get:
+      summary: On-time performance for today
+      responses:
+        '200': { description: Stats, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/OnTimeStats' } } } } } }
+  /bookings/{pnr}:
+    get:
+      summary: Passenger self-service booking lookup (masked name)
+      parameters:
+        - { name: pnr, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9]{6}$' } }
+      responses:
+        '200': { description: Booking summary }
+        '404': { $ref: '#/components/responses/Error' }
+  /passengers:
+    get:
+      summary: Search passengers by name (operations)
+      security: [{ apiKey: [] }]
+      parameters:
+        - { name: name, in: query, required: true, schema: { type: string, minLength: 2 } }
+      responses:
+        '200': { description: Matching passengers }
+  /notifications:
+    get:
+      summary: Outbound passenger notifications (operations)
+      security: [{ apiKey: [] }]
+      parameters:
+        - { name: flightNumber, in: query, schema: { type: string } }
+        - { name: passengerId, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Notifications, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Notification' } } } } } } }
+  /ops-alerts:
+    get:
+      summary: Delay alerts raised for operations (operations)
+      security: [{ apiKey: [] }]
+      responses:
+        '200': { description: Alerts }

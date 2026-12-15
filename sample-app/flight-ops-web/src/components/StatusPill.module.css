@@ -1,0 +1,55 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.large {
+  font-size: 0.9rem;
+  padding: 6px 14px;
+}
+
+.scheduled {
+  background: #ebc65a;
+  color: #fffdf5;
+}
+
+.boarding {
+  background: #e1b12c;
+  color: #ffffff;
+}
+
+.delayed {
+  background: #fde8e8;
+  color: #8a0c15;
+}
+
+.departed {
+  background: #e6eef7;
+  color: #1f3f66;
+}
+
+.cancelled {
+  background: var(--color-aubergine);
+  color: #ffffff;
+}
+
+.arrived {
+  background: #e3f4ea;
+  color: var(--color-success);
+}

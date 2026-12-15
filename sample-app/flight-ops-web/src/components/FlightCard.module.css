@@ -1,0 +1,178 @@
+.item {
+  list-style: none;
+}
+
+.card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'head head'
+    'times gate'
+    'footer footer';
+  gap: 14px 16px;
+  height: 100%;
+  padding: 18px 20px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  color: var(--color-text);
+  text-decoration: none;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+  border-color: #d9cbc0;
+}
+
+.cancelled {
+  background: #fbf8fa;
+}
+
+.head {
+  grid-area: head;
+  min-width: 0;
+  padding-right: 96px;
+}
+
+.flightNumber {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-brand);
+  letter-spacing: 0.04em;
+}
+
+.destination {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.destCode {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.airport {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.times {
+  grid-area: times;
+  display: flex;
+  gap: 22px;
+  margin: 0;
+}
+
+.timeBlock dt {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-text-muted);
+}
+
+.timeBlock dd {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeBlock .late {
+  color: var(--color-brand);
+}
+
+.timeBlock .struck {
+  text-decoration: line-through;
+}
+
+.gateBlock {
+  grid-area: gate;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.gateLabel {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-text-secondary);
+}
+
+.gateNumber {
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--color-aubergine);
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.footer {
+  grid-area: footer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--color-border);
+}
+
+.aircraft {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.cornerBadge {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+
+@media (max-width: 480px) {
+  .card {
+    grid-template-areas:
+      'head gate'
+      'times times'
+      'footer footer';
+    padding: 14px 14px 12px;
+  }
+
+  .head {
+    padding-right: 0;
+  }
+
+  .destination {
+    font-size: 1.1rem;
+  }
+
+  .times {
+    gap: 16px;
+  }
+}

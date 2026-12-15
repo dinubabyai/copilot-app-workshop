@@ -1,0 +1,6 @@
+.workshop/
+site/
+node_modules/
+.DS_Store
+.snapshot-*.tar
+scratch-ref/

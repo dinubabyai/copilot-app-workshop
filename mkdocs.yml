@@ -1,0 +1,76 @@
+site_name: GitHub Copilot app workshop
+site_description: Hands-on guided workshop for the GitHub Copilot app, using a realistic flight operations codebase.
+site_url: !ENV [SITE_URL, ""]
+repo_url: !ENV [REPO_URL, ""]
+repo_name: workshop repository
+edit_uri: ""
+docs_dir: docs
+use_directory_urls: true
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - toc.follow
+    - search.suggest
+  palette:
+    - scheme: default
+      primary: deep purple
+      accent: deep purple
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: deep purple
+      accent: deep purple
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - callouts
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.keys
+
+extra_css:
+  - stylesheets/extra.css
+extra_javascript:
+  - javascripts/personalize.js
+
+nav:
+  - Start here: index.md
+  - Set up:
+      - "0. Prerequisites": 00-prerequisites.md
+      - "1. Install the Copilot app": 01-install.md
+      - "2. Create your practice repos": 02-setup-repos.md
+  - Build with Copilot:
+      - "3. Fusion: implement a BRD": 03-fusion-brd.md
+      - "4. Cloud agent": 04-cloud-agent.md
+  - Review, fix, merge:
+      - "5. Code review": 05-code-review.md
+      - "6. Fix CI and review comments": 06-fix-ci-and-comments.md
+      - "7. Agent Merge and auto-merge": 07-agent-merge.md
+  - Scale up:
+      - "8. Automations": 08-automations.md
+      - "9. Projects": 09-projects.md
+      - "10. Build a canvas": 10-canvas.md
+  - Wrap up:
+      - "11. Clean up": 11-cleanup.md
+      - Troubleshooting: troubleshooting.md
+      - Cheat sheet: cheatsheet.md
+  - For organisers:
+      - Enterprise admin checklist: admins.md
+      - Facilitator guide: facilitator.md

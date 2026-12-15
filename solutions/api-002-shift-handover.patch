@@ -1,0 +1,767 @@
+diff --git a/README.md b/README.md
+index 506e1ae..d51d8ff 100644
+--- a/README.md
++++ b/README.md
+@@ -59,6 +59,7 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ | GET | `/api/passengers?name=` | key | Passenger search |
+ | GET | `/api/notifications` | key | Outbound passenger notifications |
+ | GET | `/api/ops-alerts` | key | Delay alerts raised for operations |
++| GET | `/api/reports/shift-handover` | key | Shift handover report (`from`, `to`, `format=json\|text`) |
+ 
+ ## Architecture
+ 
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..9916a5f 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -116,6 +116,68 @@ components:
+         cancelled: { type: integer }
+         onTimePercentage: { type: number }
+         averageDelayMinutes: { type: integer }
++    ShiftHandoverReport:
++      type: object
++      required: [data, meta]
++      properties:
++        data:
++          type: object
++          required: [flights, gateChanges, opsAlerts, notifications, attention]
++          properties:
++            flights:
++              type: object
++              description: Counts by the flights' current status (not windowed)
++              required: [total, departed, delayed, cancelled, worstDelay]
++              properties:
++                total: { type: integer }
++                departed: { type: integer }
++                delayed: { type: integer }
++                cancelled: { type: integer }
++                worstDelay:
++                  type: object
++                  nullable: true
++                  description: Largest delayMinutes among flights that did not cancel (lower flight number wins a tie); null when no such flight is delayed
++                  properties:
++                    flightNumber: { type: string, example: AI-915 }
++                    delayMinutes: { type: integer, example: 75 }
++            gateChanges: { type: integer, description: GATE_CHANGED flight events inside the window }
++            opsAlerts:
++              type: object
++              description: Ops alerts created inside the window, per severity
++              required: [INFO, WARNING, CRITICAL]
++              properties:
++                INFO: { type: integer }
++                WARNING: { type: integer }
++                CRITICAL: { type: integer }
++            notifications:
++              type: object
++              description: Passenger notifications created inside the window
++              required: [byKind, failed]
++              properties:
++                byKind:
++                  type: object
++                  required: [GATE_CHANGE, DELAY, CANCELLATION, BOARDING]
++                  properties:
++                    GATE_CHANGE: { type: integer }
++                    DELAY: { type: integer }
++                    CANCELLATION: { type: integer }
++                    BOARDING: { type: integer }
++                failed: { type: integer, description: Notifications whose status is FAILED }
++            attention:
++              type: array
++              description: One row per flight, most severe reason first (Cancelled, Critical alert, Delayed 60 min or more), then by flight number
++              items:
++                type: object
++                properties:
++                  flightNumber: { type: string, example: AI-475 }
++                  reason: { type: string, example: Cancelled }
++        meta:
++          type: object
++          required: [from, to, generatedAt]
++          properties:
++            from: { type: string, format: date-time }
++            to: { type: string, format: date-time }
++            generatedAt: { type: string, format: date-time }
+ paths:
+   /health:
+     get:
+@@ -261,3 +323,32 @@ paths:
+       security: [{ apiKey: [] }]
+       responses:
+         '200': { description: Alerts }
++  /reports/shift-handover:
++    get:
++      summary: Shift handover report for the duty manager (operations)
++      description: >
++        Read-only summary of a time window: flight counts by current status, gate changes, ops alerts and passenger
++        notifications created in the window, and the flights that need attention. Window bounds are inclusive.
++        The report contains counts and flight numbers only, never passenger data.
++      security: [{ apiKey: [] }]
++      parameters:
++        - name: from
++          in: query
++          description: Start of the window, ISO-8601 UTC (ending in Z). Defaults to `to` minus 8 hours.
++          schema: { type: string, format: date-time, example: '2026-12-16T00:00:00.000Z' }
++        - name: to
++          in: query
++          description: End of the window, ISO-8601 UTC (ending in Z). Defaults to now. `from` must be before `to` and the window at most 24 hours.
++          schema: { type: string, format: date-time, example: '2026-12-16T08:00:00.000Z' }
++        - name: format
++          in: query
++          description: '`json` (default) or `text` for a plain-text handover note'
++          schema: { type: string, enum: [json, text], default: json }
++      responses:
++        '200':
++          description: The report
++          content:
++            application/json: { schema: { $ref: '#/components/schemas/ShiftHandoverReport' } }
++            text/plain: { schema: { type: string } }
++        '400': { $ref: '#/components/responses/Error' }
++        '401': { $ref: '#/components/responses/Error' }
+diff --git a/src/app.ts b/src/app.ts
+index 9bfdd1c..ec3b53c 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -7,11 +7,13 @@ import { requestLogger } from './middleware/requestLogger.js';
+ import { flightRoutes } from './routes/flights.js';
+ import { gateScheduleRoutes } from './routes/gateSchedule.js';
+ import { operationsRoutes } from './routes/operations.js';
++import { reportRoutes } from './routes/reports.js';
+ import { FlightService } from './services/flightService.js';
+ import { GateChangeService } from './services/gateChangeService.js';
+ import { createChannelSenders, type ChannelSenders } from './services/notificationChannels.js';
+ import { NotificationQueue, type NotificationQueueOptions } from './services/notificationQueue.js';
+ import { PassengerService } from './services/passengerService.js';
++import { ReportService } from './services/reportService.js';
+ import { createEmptyDatabase, type Database } from './store/database.js';
+ import { LATEST_SCHEMA_VERSION, migrateTo } from './store/migrations/index.js';
+ import { createRepositories, type Repositories } from './store/repositories.js';
+@@ -35,6 +37,7 @@ export interface AppContext {
+   flights: FlightService;
+   gateChanges: GateChangeService;
+   passengers: PassengerService;
++  reports: ReportService;
+ }
+ 
+ export function createApp(options: AppOptions = {}): AppContext {
+@@ -61,6 +64,7 @@ export function createApp(options: AppOptions = {}): AppContext {
+   const flights = new FlightService(repos, queue, logger, now);
+   const gateChanges = new GateChangeService(repos, queue, logger, now);
+   const passengers = new PassengerService(repos);
++  const reports = new ReportService(repos, now);
+   const apiKeyGuard = requireApiKey(options.apiKey ?? 'dev-ops-key');
+ 
+   const app = express();
+@@ -74,10 +78,11 @@ export function createApp(options: AppOptions = {}): AppContext {
+   });
+   app.use('/api/flights', flightRoutes({ flights, gateChanges, passengers, requireApiKey: apiKeyGuard }));
+   app.use('/api/gates', gateScheduleRoutes({ flights }));
++  app.use('/api/reports', reportRoutes({ reports, now, requireApiKey: apiKeyGuard }));
+   app.use('/api', operationsRoutes({ flights, passengers, repos, requireApiKey: apiKeyGuard }));
+ 
+   app.use(notFoundHandler);
+   app.use(errorHandler(logger));
+ 
+-  return { app, db, repos, queue, flights, gateChanges, passengers };
++  return { app, db, repos, queue, flights, gateChanges, passengers, reports };
+ }
+diff --git a/src/routes/reports.ts b/src/routes/reports.ts
+new file mode 100644
+index 0000000..818317f
+--- /dev/null
++++ b/src/routes/reports.ts
+@@ -0,0 +1,24 @@
++import { Router, type RequestHandler } from 'express';
++import { parseQuery } from '../middleware/validate.js';
++import type { ReportService } from '../services/reportService.js';
++import { shiftHandoverQuery } from './schemas.js';
++
++export function reportRoutes(deps: {
++  reports: ReportService;
++  now: () => Date;
++  requireApiKey: RequestHandler;
++}): Router {
++  const router = Router();
++
++  router.get('/shift-handover', deps.requireApiKey, (req, res) => {
++    const { from, to, format } = parseQuery(shiftHandoverQuery(deps.now()), req);
++    const report = deps.reports.shiftHandover({ from, to });
++    if (format === 'text') {
++      res.type('text/plain').send(deps.reports.toText(report));
++      return;
++    }
++    res.json(report);
++  });
++
++  return router;
++}
+diff --git a/src/routes/schemas.ts b/src/routes/schemas.ts
+index f75d6bb..ac600f3 100644
+--- a/src/routes/schemas.ts
++++ b/src/routes/schemas.ts
+@@ -38,3 +38,29 @@ export const notificationsQuery = z.object({
+   flightNumber: z.string().regex(/^AI-\d{2,4}$/).optional(),
+   passengerId: z.string().max(40).optional(),
+ });
++
++const HOUR_MS = 60 * 60 * 1000;
++const DEFAULT_REPORT_WINDOW_MS = 8 * HOUR_MS;
++const MAX_REPORT_WINDOW_MS = 24 * HOUR_MS;
++
++/** `now` supplies the defaults: `to` = now and `from` = `to` - 8 h. Timestamps must be ISO-8601 UTC (`...Z`). */
++export const shiftHandoverQuery = (now: Date) =>
++  z
++    .object({
++      from: z.string().datetime().optional(),
++      to: z.string().datetime().optional(),
++      format: z.enum(['json', 'text']).default('json'),
++    })
++    .transform((q, ctx) => {
++      const to = q.to ? new Date(q.to) : now;
++      const from = q.from ? new Date(q.from) : new Date(to.getTime() - DEFAULT_REPORT_WINDOW_MS);
++      if (from.getTime() >= to.getTime()) {
++        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['from'], message: 'from must be before to' });
++        return z.NEVER;
++      }
++      if (to.getTime() - from.getTime() > MAX_REPORT_WINDOW_MS) {
++        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['from'], message: 'The window must not exceed 24 hours' });
++        return z.NEVER;
++      }
++      return { from, to, format: q.format };
++    });
+diff --git a/src/services/reportService.ts b/src/services/reportService.ts
+new file mode 100644
+index 0000000..e19f59a
+--- /dev/null
++++ b/src/services/reportService.ts
+@@ -0,0 +1,144 @@
++import type { Flight, OpsAlertSeverity, PassengerNotification } from '../domain/types.js';
++import type { Repositories } from '../store/repositories.js';
++
++export interface ReportWindow {
++  from: Date;
++  to: Date;
++}
++
++export interface WorstDelay {
++  flightNumber: string;
++  delayMinutes: number;
++}
++
++export type AttentionReason = 'Cancelled' | 'Critical alert' | `Delayed ${number} min`;
++
++export interface AttentionItem {
++  flightNumber: string;
++  reason: AttentionReason;
++}
++
++export interface ShiftHandoverReport {
++  data: {
++    flights: { total: number; departed: number; delayed: number; cancelled: number; worstDelay: WorstDelay | null };
++    gateChanges: number;
++    opsAlerts: Record<OpsAlertSeverity, number>;
++    notifications: { byKind: Record<PassengerNotification['kind'], number>; failed: number };
++    attention: AttentionItem[];
++  };
++  meta: { from: string; to: string; generatedAt: string };
++}
++
++const ATTENTION_DELAY_MINUTES = 60;
++
++/** Flight numbers sort numerically, so AI-503 comes before AI-2415. */
++const byFlightNumber = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
++
++/**
++ * Builds the shift handover report. It only ever returns counts and flight numbers: no passenger data
++ * (names, PNRs, contacts) is read, so none can leak into the response.
++ */
++export class ReportService {
++  constructor(
++    private readonly repos: Repositories,
++    private readonly now: () => Date = () => new Date(),
++  ) {}
++
++  shiftHandover({ from, to }: ReportWindow): ShiftHandoverReport {
++    const flights = this.repos.flights.list();
++    const alerts = this.repos.opsAlerts.between(from, to);
++    const notifications = this.repos.notifications.between(from, to);
++
++    const opsAlerts: Record<OpsAlertSeverity, number> = { INFO: 0, WARNING: 0, CRITICAL: 0 };
++    for (const alert of alerts) opsAlerts[alert.severity] += 1;
++
++    const byKind: Record<PassengerNotification['kind'], number> = {
++      GATE_CHANGE: 0,
++      DELAY: 0,
++      CANCELLATION: 0,
++      BOARDING: 0,
++    };
++    for (const notification of notifications) byKind[notification.kind] += 1;
++
++    const criticalFlights = new Set(alerts.filter((a) => a.severity === 'CRITICAL').map((a) => a.flightNumber));
++
++    return {
++      data: {
++        flights: {
++          total: flights.length,
++          departed: flights.filter((f) => f.status === 'DEPARTED').length,
++          delayed: flights.filter((f) => f.status === 'DELAYED').length,
++          cancelled: flights.filter((f) => f.status === 'CANCELLED').length,
++          worstDelay: worstDelay(flights),
++        },
++        gateChanges: this.repos.events.between(from, to).filter((e) => e.type === 'GATE_CHANGED').length,
++        opsAlerts,
++        notifications: { byKind, failed: notifications.filter((n) => n.status === 'FAILED').length },
++        attention: attention(flights, criticalFlights),
++      },
++      meta: { from: from.toISOString(), to: to.toISOString(), generatedAt: this.now().toISOString() },
++    };
++  }
++
++  /** Plain-text version of the report: the same five sections, in the same order. */
++  toText(report: ShiftHandoverReport): string {
++    const { data, meta } = report;
++    const { flights, opsAlerts, notifications } = data;
++    const lines = [
++      `SHIFT HANDOVER ${meta.from} to ${meta.to} (UTC)`,
++      `Generated ${meta.generatedAt}`,
++      '',
++      'FLIGHTS',
++      `  Total: ${flights.total}`,
++      `  Departed: ${flights.departed}`,
++      `  Delayed: ${flights.delayed}`,
++      `  Cancelled: ${flights.cancelled}`,
++      `  Worst delay: ${flights.worstDelay ? `${flights.worstDelay.flightNumber} (${flights.worstDelay.delayMinutes} min)` : 'none'}`,
++      '',
++      'GATE CHANGES',
++      `  ${data.gateChanges}`,
++      '',
++      'OPS ALERTS',
++      `  INFO: ${opsAlerts.INFO}`,
++      `  WARNING: ${opsAlerts.WARNING}`,
++      `  CRITICAL: ${opsAlerts.CRITICAL}`,
++      '',
++      'NOTIFICATIONS',
++      `  GATE_CHANGE: ${notifications.byKind.GATE_CHANGE}`,
++      `  DELAY: ${notifications.byKind.DELAY}`,
++      `  CANCELLATION: ${notifications.byKind.CANCELLATION}`,
++      `  BOARDING: ${notifications.byKind.BOARDING}`,
++      `  Failed: ${notifications.failed}`,
++      '',
++      ...(data.attention.length === 0
++        ? ['ATTENTION: nothing outstanding']
++        : ['ATTENTION', ...data.attention.map((a) => `  ${a.flightNumber} - ${a.reason}`)]),
++    ];
++    return `${lines.join('\n')}\n`;
++  }
++}
++
++/** The largest delay among flights that did not cancel; `null` when nothing is delayed. Ties go to the lower flight number. */
++function worstDelay(flights: readonly Flight[]): WorstDelay | null {
++  const [worst] = flights
++    .filter((f) => f.status !== 'CANCELLED' && f.delayMinutes > 0)
++    .sort((a, b) => b.delayMinutes - a.delayMinutes || byFlightNumber(a.flightNumber, b.flightNumber));
++  return worst ? { flightNumber: worst.flightNumber, delayMinutes: worst.delayMinutes } : null;
++}
++
++/** One row per flight; the most severe reason wins: Cancelled > Critical alert > Delayed 60 min or more. */
++function attention(flights: readonly Flight[], criticalFlights: ReadonlySet<string>): AttentionItem[] {
++  const rows: { item: AttentionItem; rank: number }[] = [];
++  for (const f of flights) {
++    if (f.status === 'CANCELLED') {
++      rows.push({ item: { flightNumber: f.flightNumber, reason: 'Cancelled' }, rank: 0 });
++    } else if (criticalFlights.has(f.flightNumber)) {
++      rows.push({ item: { flightNumber: f.flightNumber, reason: 'Critical alert' }, rank: 1 });
++    } else if (f.status === 'DELAYED' && f.delayMinutes >= ATTENTION_DELAY_MINUTES) {
++      rows.push({ item: { flightNumber: f.flightNumber, reason: `Delayed ${f.delayMinutes} min` }, rank: 2 });
++    }
++  }
++  return rows
++    .sort((a, b) => a.rank - b.rank || byFlightNumber(a.item.flightNumber, b.item.flightNumber))
++    .map((row) => row.item);
++}
+diff --git a/src/store/repositories.ts b/src/store/repositories.ts
+index d41383b..1f75ae0 100644
+--- a/src/store/repositories.ts
++++ b/src/store/repositories.ts
+@@ -13,6 +13,12 @@ function foldForSearch(value: string): string {
+   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+ }
+ 
++/** Timestamps are stored as ISO-8601 UTC strings; the window is inclusive at both ends. */
++function isWithin(iso: string, from: Date, to: Date): boolean {
++  const time = new Date(iso).getTime();
++  return time >= from.getTime() && time <= to.getTime();
++}
++
+ export interface FlightFilter {
+   status?: FlightStatus;
+   gate?: string;
+@@ -92,6 +98,10 @@ export class EventRepository {
+       .filter((e) => e.flightNumber === flightNumber)
+       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+   }
++
++  between(from: Date, to: Date): FlightEvent[] {
++    return table(this.db, 'events').filter((e) => isWithin(e.occurredAt, from, to));
++  }
+ }
+ 
+ export class NotificationRepository {
+@@ -108,6 +118,10 @@ export class NotificationRepository {
+       .filter((n) => !filter.passengerId || n.passengerId === filter.passengerId)
+       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+   }
++
++  between(from: Date, to: Date): PassengerNotification[] {
++    return [...table(this.db, 'notifications').values()].filter((n) => isWithin(n.createdAt, from, to));
++  }
+ }
+ 
+ export class OpsAlertRepository {
+@@ -125,6 +139,10 @@ export class OpsAlertRepository {
+   list(): OpsAlert[] {
+     return [...table(this.db, 'opsAlerts')];
+   }
++
++  between(from: Date, to: Date): OpsAlert[] {
++    return table(this.db, 'opsAlerts').filter((a) => isWithin(a.createdAt, from, to));
++  }
+ }
+ 
+ export interface Repositories {
+diff --git a/tests/shiftHandover.test.ts b/tests/shiftHandover.test.ts
+new file mode 100644
+index 0000000..5e1910b
+--- /dev/null
++++ b/tests/shiftHandover.test.ts
+@@ -0,0 +1,332 @@
++import type { Express } from 'express';
++import request from 'supertest';
++import { describe, expect, it } from 'vitest';
++import type { ChannelSenders } from '../src/services/notificationChannels.js';
++import { auth, buildTestApp } from './helpers.js';
++
++// The test clock is fixed at 2026-12-16T03:00:00.000Z and the seed day is 2026-12-16.
++const NOW = '2026-12-16T03:00:00.000Z';
++const BRD_WINDOW = { from: '2026-12-16T00:00:00.000Z', to: '2026-12-16T08:00:00.000Z' };
++const SEED_DAY = { from: '2026-12-16T00:00:00.000Z', to: '2026-12-17T00:00:00.000Z' };
++
++const getReport = (app: Express, query: Record<string, string> = {}) =>
++  request(app).get('/api/reports/shift-handover').query(query).set(auth);
++
++const delay = (app: Express, flightNumber: string, delayMinutes: number) =>
++  request(app).patch(`/api/flights/${flightNumber}/status`).set(auth).send({ status: 'DELAYED', delayMinutes }).expect(200);
++
++describe('GET /api/reports/shift-handover', () => {
++  describe('authentication', () => {
++    it('requires an API key', async () => {
++      const { app } = buildTestApp();
++      await request(app).get('/api/reports/shift-handover').expect(401);
++      await request(app).get('/api/reports/shift-handover').set({ 'x-api-key': 'wrong' }).expect(401);
++    });
++
++    it('rejects a missing key before validating the query', async () => {
++      const { app } = buildTestApp();
++      await request(app).get('/api/reports/shift-handover?from=nope&format=xml').expect(401);
++    });
++  });
++
++  describe('report content', () => {
++    it('returns the BRD example for the seed day', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, BRD_WINDOW).expect(200);
++      expect(res.body).toEqual({
++        data: {
++          flights: { total: 20, departed: 3, delayed: 4, cancelled: 1, worstDelay: { flightNumber: 'AI-915', delayMinutes: 75 } },
++          gateChanges: 0,
++          opsAlerts: { INFO: 0, WARNING: 0, CRITICAL: 0 },
++          notifications: { byKind: { GATE_CHANGE: 0, DELAY: 0, CANCELLATION: 0, BOARDING: 0 }, failed: 0 },
++          attention: [
++            { flightNumber: 'AI-475', reason: 'Cancelled' },
++            { flightNumber: 'AI-915', reason: 'Delayed 75 min' },
++          ],
++        },
++        meta: { from: BRD_WINDOW.from, to: BRD_WINDOW.to, generatedAt: NOW },
++      });
++    });
++
++    it('counts flights by current status for a window covering the seed day', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, SEED_DAY).expect(200);
++      expect(res.body.data.flights).toEqual({
++        total: 20,
++        departed: 3,
++        delayed: 4,
++        cancelled: 1,
++        worstDelay: { flightNumber: 'AI-915', delayMinutes: 75 },
++      });
++    });
++
++    it('defaults to the 8 hours up to now when from and to are omitted', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app).expect(200);
++      expect(res.body.meta).toEqual({ from: '2026-12-15T19:00:00.000Z', to: NOW, generatedAt: NOW });
++    });
++
++    it('defaults from to 8 hours before an explicit to', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, { to: '2026-12-16T10:00:00.000Z' }).expect(200);
++      expect(res.body.meta.from).toBe('2026-12-16T02:00:00.000Z');
++      expect(res.body.meta.to).toBe('2026-12-16T10:00:00.000Z');
++    });
++
++    it('defaults to to now when only from is given', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, { from: '2026-12-16T01:00:00Z' }).expect(200);
++      expect(res.body.meta.from).toBe('2026-12-16T01:00:00.000Z');
++      expect(res.body.meta.to).toBe(NOW);
++    });
++
++    it('counts a gate change inside the window and the passengers notified about it', async () => {
++      const { app, queue, repos } = buildTestApp();
++      await request(app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: '16' }).expect(200);
++      await queue.drain();
++
++      const res = await getReport(app).expect(200);
++      const gateNotifications = repos.notifications.list({ flightNumber: 'AI-503' }).length;
++      expect(res.body.data.gateChanges).toBe(1);
++      expect(gateNotifications).toBeGreaterThan(0);
++      expect(res.body.data.notifications.byKind).toEqual({
++        GATE_CHANGE: gateNotifications,
++        DELAY: 0,
++        CANCELLATION: 0,
++        BOARDING: 0,
++      });
++      expect(res.body.data.notifications.failed).toBe(0);
++    });
++
++    it('raises a CRITICAL alert and lists the flight in attention after a 130 minute delay', async () => {
++      const { app, queue } = buildTestApp();
++      await delay(app, 'AI-173', 130);
++      await queue.drain();
++
++      const res = await getReport(app).expect(200);
++      expect(res.body.data.opsAlerts).toEqual({ INFO: 0, WARNING: 0, CRITICAL: 1 });
++      expect(res.body.data.flights.delayed).toBe(5);
++      expect(res.body.data.flights.worstDelay).toEqual({ flightNumber: 'AI-173', delayMinutes: 130 });
++      expect(res.body.data.attention).toEqual([
++        { flightNumber: 'AI-475', reason: 'Cancelled' },
++        { flightNumber: 'AI-173', reason: 'Critical alert' },
++        { flightNumber: 'AI-915', reason: 'Delayed 75 min' },
++      ]);
++    });
++
++    it('counts every alert severity', async () => {
++      const { app } = buildTestApp();
++      await delay(app, 'AI-173', 130);
++      await delay(app, 'AI-805', 90);
++      await delay(app, 'AI-301', 30);
++
++      const res = await getReport(app).expect(200);
++      expect(res.body.data.opsAlerts).toEqual({ INFO: 1, WARNING: 1, CRITICAL: 1 });
++    });
++
++    it('lists a cancelled flight with a critical alert once, as Cancelled', async () => {
++      const { app, queue } = buildTestApp();
++      await delay(app, 'AI-173', 130);
++      await request(app).patch('/api/flights/AI-173/status').set(auth).send({ status: 'CANCELLED' }).expect(200);
++      await queue.drain();
++
++      const res = await getReport(app).expect(200);
++      expect(res.body.data.opsAlerts.CRITICAL).toBe(1);
++      expect(res.body.data.notifications.byKind.CANCELLATION).toBeGreaterThan(0);
++      expect(res.body.data.attention).toEqual([
++        { flightNumber: 'AI-173', reason: 'Cancelled' },
++        { flightNumber: 'AI-475', reason: 'Cancelled' },
++        { flightNumber: 'AI-915', reason: 'Delayed 75 min' },
++      ]);
++    });
++
++    it('sorts attention by severity and then numerically by flight number', async () => {
++      const { app } = buildTestApp();
++      await delay(app, 'AI-2415', 90);
++      await delay(app, 'AI-805', 90);
++
++      const res = await getReport(app).expect(200);
++      expect(res.body.data.attention.map((a: { flightNumber: string }) => a.flightNumber)).toEqual([
++        'AI-475',
++        'AI-805',
++        'AI-915',
++        'AI-2415',
++      ]);
++    });
++
++    it('does not flag a delay under 60 minutes or a delayed flight that already departed', async () => {
++      const { app, repos } = buildTestApp();
++      const departed = repos.flights.findByNumber('AI-111');
++      if (!departed) throw new Error('seed flight AI-111 missing');
++      repos.flights.save({ ...departed, delayMinutes: 90 });
++
++      const res = await getReport(app, BRD_WINDOW).expect(200);
++      expect(res.body.data.attention.map((a: { flightNumber: string }) => a.flightNumber)).toEqual(['AI-475', 'AI-915']);
++    });
++
++    it('reports the worst delay among flights that did not cancel, lower flight number first on a tie', async () => {
++      const { app, repos } = buildTestApp();
++      const cancelled = repos.flights.findByNumber('AI-475');
++      const delayed = repos.flights.findByNumber('AI-503');
++      if (!cancelled || !delayed) throw new Error('seed flights missing');
++      repos.flights.save({ ...cancelled, delayMinutes: 300 });
++      repos.flights.save({ ...delayed, delayMinutes: 75 });
++
++      const res = await getReport(app, BRD_WINDOW).expect(200);
++      expect(res.body.data.flights.worstDelay).toEqual({ flightNumber: 'AI-503', delayMinutes: 75 });
++    });
++
++    it('returns a null worstDelay when no flight is delayed', async () => {
++      const { app, repos } = buildTestApp();
++      for (const flight of repos.flights.list()) repos.flights.save({ ...flight, delayMinutes: 0 });
++
++      const res = await getReport(app, BRD_WINDOW).expect(200);
++      expect(res.body.data.flights.worstDelay).toBeNull();
++    });
++  });
++
++  describe('window', () => {
++    it('returns zero event counts for a window outside any event time but still lists current problem flights', async () => {
++      const { app, queue } = buildTestApp();
++      await request(app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: '16' }).expect(200);
++      await delay(app, 'AI-173', 130);
++      await queue.drain();
++
++      const res = await getReport(app, { from: '2026-12-10T00:00:00.000Z', to: '2026-12-11T00:00:00.000Z' }).expect(200);
++      expect(res.body.data.gateChanges).toBe(0);
++      expect(res.body.data.opsAlerts).toEqual({ INFO: 0, WARNING: 0, CRITICAL: 0 });
++      expect(res.body.data.notifications).toEqual({
++        byKind: { GATE_CHANGE: 0, DELAY: 0, CANCELLATION: 0, BOARDING: 0 },
++        failed: 0,
++      });
++      expect(res.body.data.attention).toEqual([
++        { flightNumber: 'AI-475', reason: 'Cancelled' },
++        { flightNumber: 'AI-173', reason: 'Delayed 130 min' },
++        { flightNumber: 'AI-915', reason: 'Delayed 75 min' },
++      ]);
++    });
++
++    it('includes events on both window boundaries', async () => {
++      const { app } = buildTestApp();
++      await request(app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: '16' }).expect(200);
++
++      const startsAtEvent = await getReport(app, { from: NOW, to: '2026-12-16T04:00:00.000Z' }).expect(200);
++      const endsAtEvent = await getReport(app, { from: '2026-12-16T02:00:00.000Z', to: NOW }).expect(200);
++      const startsAfterEvent = await getReport(app, { from: '2026-12-16T03:00:00.001Z', to: '2026-12-16T04:00:00.000Z' }).expect(200);
++      expect(startsAtEvent.body.data.gateChanges).toBe(1);
++      expect(endsAtEvent.body.data.gateChanges).toBe(1);
++      expect(startsAfterEvent.body.data.gateChanges).toBe(0);
++    });
++
++    it('allows a window of exactly 24 hours', async () => {
++      const { app } = buildTestApp();
++      await getReport(app, SEED_DAY).expect(200);
++    });
++  });
++
++  describe('validation', () => {
++    it.each([
++      ['from after to', { from: '2026-12-16T08:00:00.000Z', to: '2026-12-16T00:00:00.000Z' }],
++      ['from equal to to', { from: '2026-12-16T08:00:00.000Z', to: '2026-12-16T08:00:00.000Z' }],
++      ['a window of 24 hours and 1 second', { from: '2026-12-16T00:00:00.000Z', to: '2026-12-17T00:00:01.000Z' }],
++      ['a bad from timestamp', { from: 'yesterday' }],
++      ['a bad to timestamp', { to: '2026-13-45T00:00:00.000Z' }],
++      ['a timestamp without a time zone', { from: '2026-12-16T00:00:00' }],
++      ['a timestamp with a non-UTC offset', { from: '2026-12-16T00:00:00+05:30', to: '2026-12-16T08:00:00.000Z' }],
++      ['a date without a time', { from: '2026-12-16' }],
++      ['from more than 24 hours before the default to', { from: '2026-12-14T00:00:00.000Z' }],
++      ['from in the future when to is omitted', { from: '2026-12-16T04:00:00.000Z' }],
++      ['format=xml', { format: 'xml' }],
++      ['an empty format', { format: '' }],
++    ])('rejects %s with a 400 VALIDATION_ERROR', async (_name, query) => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, query).expect(400);
++      expect(res.body.error.code).toBe('VALIDATION_ERROR');
++    });
++
++    it('does not echo the report in an error', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, { from: 'yesterday' }).expect(400);
++      expect(res.body.data).toBeUndefined();
++      expect(res.body.error.details[0].path).toBe('from');
++    });
++  });
++
++  describe('text format', () => {
++    it('returns text/plain with the five headings in order', async () => {
++      const { app } = buildTestApp();
++      const res = await getReport(app, { ...BRD_WINDOW, format: 'text' }).expect(200);
++      expect(res.headers['content-type']).toMatch(/^text\/plain/);
++
++      const headings = ['FLIGHTS', 'GATE CHANGES', 'OPS ALERTS', 'NOTIFICATIONS', 'ATTENTION'];
++      const positions = headings.map((h) => res.text.search(new RegExp(`^${h}$`, 'm')));
++      expect(positions.every((p) => p >= 0)).toBe(true);
++      expect([...positions].sort((a, b) => a - b)).toEqual(positions);
++      expect(res.text).toContain('Worst delay: AI-915 (75 min)');
++      expect(res.text).toContain('AI-475 - Cancelled');
++      expect(res.text).toContain('AI-915 - Delayed 75 min');
++    });
++
++    it('says nothing is outstanding when attention is empty', async () => {
++      const { app, repos } = buildTestApp();
++      for (const flight of repos.flights.list()) {
++        if (flight.status === 'CANCELLED' || flight.delayMinutes >= 60) {
++          repos.flights.save({ ...flight, status: 'SCHEDULED', delayMinutes: 0 });
++        }
++      }
++
++      const json = await getReport(app, BRD_WINDOW).expect(200);
++      const text = await getReport(app, { ...BRD_WINDOW, format: 'text' }).expect(200);
++      expect(json.body.data.attention).toEqual([]);
++      expect(text.text).toMatch(/^ATTENTION: nothing outstanding$/m);
++    });
++
++    it('serves JSON for format=json and when format is omitted', async () => {
++      const { app } = buildTestApp();
++      const explicit = await getReport(app, { ...BRD_WINDOW, format: 'json' }).expect(200);
++      const implicit = await getReport(app, BRD_WINDOW).expect(200);
++      expect(explicit.headers['content-type']).toMatch(/application\/json/);
++      expect(explicit.body).toEqual(implicit.body);
++    });
++  });
++
++  describe('notifications', () => {
++    it('counts failed notifications', async () => {
++      const failing = async () => {
++        throw new Error('gateway down');
++      };
++      const senders: ChannelSenders = { sms: failing, email: failing, push: failing };
++      const { app, queue } = buildTestApp({
++        senders,
++        queueOptions: { maxAttempts: 1, retryBackoffMs: 1, jitterMs: 0 },
++      });
++      await request(app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: '16' }).expect(200);
++      await queue.drain();
++
++      const res = await getReport(app).expect(200);
++      expect(res.body.data.notifications.byKind.GATE_CHANGE).toBeGreaterThan(0);
++      expect(res.body.data.notifications.failed).toBe(res.body.data.notifications.byKind.GATE_CHANGE);
++    });
++  });
++
++  describe('privacy', () => {
++    it('never includes passenger names, PNRs, emails or phone numbers', async () => {
++      const { app, queue, repos } = buildTestApp();
++      await request(app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: '16' }).expect(200);
++      await request(app).patch('/api/flights/AI-173/status').set(auth).send({ status: 'CANCELLED' }).expect(200);
++      await queue.drain();
++
++      // Read the passenger values from the repository at run time so the test never hard-codes any.
++      const passengers = repos.flights.list().flatMap((f) => repos.passengers.byFlight(f.flightNumber));
++      const personalData = passengers.flatMap((p) => [p.name, p.pnr, p.contact.email, p.contact.phone]);
++      expect(personalData.length).toBeGreaterThan(0);
++
++      const json = await getReport(app).expect(200);
++      const text = await getReport(app, { format: 'text' }).expect(200);
++      for (const value of personalData) {
++        expect(json.text).not.toContain(value);
++        expect(text.text).not.toContain(value);
++      }
++    });
++  });
++});

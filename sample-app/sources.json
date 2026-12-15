@@ -1,0 +1,4 @@
+{
+  "api": { "repo": "sidlabs-platform/flight-ops-api", "sha": "75dd8ed", "path": "sample-app/flight-ops-api" },
+  "web": { "repo": "sidlabs-platform/flight-ops-web", "sha": "484c23e", "path": "sample-app/flight-ops-web" }
+}

@@ -1,0 +1,22 @@
+[
+  {"flightNumber":"AI-101","origin":"DEL","destination":"JFK","departure":"02:10","durationMin":960,"gate":"12","status":"DEPARTED","delayMinutes":0,"aircraft":"B777-300ER","registration":"VT-ALJ"},
+  {"flightNumber":"AI-111","origin":"DEL","destination":"LHR","departure":"03:05","durationMin":585,"gate":"14","status":"DEPARTED","delayMinutes":15,"aircraft":"B787-8","registration":"VT-ANP"},
+  {"flightNumber":"AI-865","origin":"DEL","destination":"BOM","departure":"03:40","durationMin":130,"gate":"15","status":"DEPARTED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTB"},
+  {"flightNumber":"AI-503","origin":"DEL","destination":"BLR","departure":"04:30","durationMin":170,"gate":"12","status":"DELAYED","delayMinutes":40,"aircraft":"A320neo","registration":"VT-EXN"},
+  {"flightNumber":"AI-439","origin":"DEL","destination":"HYD","departure":"05:00","durationMin":135,"gate":"17","status":"BOARDING","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXF"},
+  {"flightNumber":"AI-143","origin":"DEL","destination":"CDG","departure":"05:20","durationMin":570,"gate":"14","status":"BOARDING","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANR"},
+  {"flightNumber":"AI-2803","origin":"DEL","destination":"MAA","departure":"05:45","durationMin":165,"gate":"15","status":"DELAYED","delayMinutes":25,"aircraft":"A321neo","registration":"VT-RTD"},
+  {"flightNumber":"AI-173","origin":"DEL","destination":"SFO","departure":"06:15","durationMin":945,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"B777-200LR","registration":"VT-AEF"},
+  {"flightNumber":"AI-805","origin":"DEL","destination":"CCU","departure":"06:40","durationMin":140,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXR"},
+  {"flightNumber":"AI-915","origin":"DEL","destination":"DXB","departure":"07:10","durationMin":220,"gate":"14","status":"DELAYED","delayMinutes":75,"aircraft":"A321neo","registration":"VT-RTF"},
+  {"flightNumber":"AI-301","origin":"DEL","destination":"SYD","departure":"07:35","durationMin":750,"gate":"15","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-9","registration":"VT-AWA"},
+  {"flightNumber":"AI-475","origin":"DEL","destination":"PNQ","departure":"08:00","durationMin":125,"gate":"17","status":"CANCELLED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXH"},
+  {"flightNumber":"AI-381","origin":"DEL","destination":"SIN","departure":"08:30","durationMin":340,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A350-900","registration":"VT-JRA"},
+  {"flightNumber":"AI-2415","origin":"DEL","destination":"GOI","departure":"09:05","durationMin":150,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXK"},
+  {"flightNumber":"AI-127","origin":"DEL","destination":"ORD","departure":"09:40","durationMin":900,"gate":"15","status":"DELAYED","delayMinutes":35,"aircraft":"B777-300ER","registration":"VT-ALM"},
+  {"flightNumber":"AI-543","origin":"DEL","destination":"COK","departure":"10:10","durationMin":195,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTH"},
+  {"flightNumber":"AI-315","origin":"DEL","destination":"HKG","departure":"10:45","durationMin":330,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANS"},
+  {"flightNumber":"AI-9643","origin":"DEL","destination":"JAI","departure":"11:20","durationMin":60,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"ATR 72-600","registration":"VT-AIX"},
+  {"flightNumber":"AI-187","origin":"DEL","destination":"YYZ","departure":"12:00","durationMin":890,"gate":"15","status":"SCHEDULED","delayMinutes":0,"aircraft":"B777-300ER","registration":"VT-ALP"},
+  {"flightNumber":"AI-883","origin":"DEL","destination":"AMD","departure":"12:35","durationMin":100,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXQ"}
+]

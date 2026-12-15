@@ -1,0 +1,429 @@
+diff --git a/README.md b/README.md
+index 506e1ae..9b6e073 100644
+--- a/README.md
++++ b/README.md
+@@ -51,6 +51,7 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ | GET | `/api/flights/:flightNumber/events` | – | Status / gate / delay timeline |
+ | PATCH | `/api/flights/:flightNumber/status` | key | Status transitions (state machine), delays, cancellations |
+ | PATCH | `/api/flights/:flightNumber/gate` | key | Gate change with 45-min conflict check + passenger notifications |
++| GET | `/api/flights/:flightNumber/gate-options` | key | Availability of every gate for the flight (same 45-min rule as the gate change) |
+ | GET | `/api/flights/:flightNumber/passengers` | key | Manifest (PII) |
+ | GET | `/api/flights/:flightNumber/manifest.csv` | key | Manifest CSV export |
+ | GET | `/api/gates` | – | Gates with their flights |
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..2c7289c 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -107,6 +107,20 @@ components:
+         attempts: { type: integer }
+         createdAt: { type: string, format: date-time }
+         sentAt: { type: string, format: date-time }
++    GateOption:
++      type: object
++      properties:
++        gate: { type: string, example: '14' }
++        current: { type: boolean, description: This is the flight's present gate }
++        available: { type: boolean }
++        conflicts:
++          type: array
++          items:
++            type: object
++            properties:
++              flightNumber: { type: string, example: AI-143 }
++              estimatedDeparture: { type: string, format: date-time }
++              minutesApart: { type: integer, example: 10 }
+     OnTimeStats:
+       type: object
+       properties:
+@@ -197,6 +211,38 @@ paths:
+         '200': { description: Updated flight; meta.notificationsQueued is the number of passenger notifications }
+         '400': { $ref: '#/components/responses/Error' }
+         '409': { description: Gate occupied or flight already departed }
++  /flights/{flightNumber}/gate-options:
++    get:
++      summary: Availability of every gate for this flight (operations)
++      description: >
++        Read-only. Applies the same 45-minute turnaround rule and guards as PATCH /flights/{flightNumber}/gate,
++        so an available gate is one that PATCH would accept without `force`. Available gates come first, then
++        unavailable ones; within each group the flight's current gate is first, then ascending gate number.
++        `minutesApart` is the absolute difference between the two estimated departures; conflicts are listed
++        closest first.
++      security: [{ apiKey: [] }]
++      parameters:
++        - $ref: '#/components/parameters/FlightNumber'
++        - { name: availableOnly, in: query, description: Return only available gates, schema: { type: string, enum: ['true', 'false'], default: 'false' } }
++      responses:
++        '200':
++          description: One entry per known gate
++          content:
++            application/json:
++              schema:
++                type: object
++                properties:
++                  data: { type: array, items: { $ref: '#/components/schemas/GateOption' } }
++                  meta:
++                    type: object
++                    properties:
++                      flightNumber: { type: string, example: AI-503 }
++                      turnaroundMinutes: { type: integer, example: 45 }
++                      recommendedGate: { type: string, nullable: true, description: First available gate other than the current one; null when there is none, example: '10' }
++        '400': { $ref: '#/components/responses/Error' }
++        '401': { $ref: '#/components/responses/Error' }
++        '404': { $ref: '#/components/responses/Error' }
++        '409': { description: Flight is DEPARTED, ARRIVED or CANCELLED }
+   /flights/{flightNumber}/passengers:
+     get:
+       summary: Passenger manifest (operations)
+diff --git a/src/routes/flights.ts b/src/routes/flights.ts
+index d3e95bd..244acaf 100644
+--- a/src/routes/flights.ts
++++ b/src/routes/flights.ts
+@@ -3,7 +3,13 @@ import { parseBody, parseParams, parseQuery } from '../middleware/validate.js';
+ import type { FlightService } from '../services/flightService.js';
+ import type { GateChangeService } from '../services/gateChangeService.js';
+ import type { PassengerService } from '../services/passengerService.js';
+-import { flightListQuery, flightNumberParam, gateChangeBody, statusUpdateBody } from './schemas.js';
++import {
++  flightListQuery,
++  flightNumberParam,
++  gateChangeBody,
++  gateOptionsQuery,
++  statusUpdateBody,
++} from './schemas.js';
+ 
+ export function flightRoutes(deps: {
+   flights: FlightService;
+@@ -43,6 +49,13 @@ export function flightRoutes(deps: {
+     });
+   });
+ 
++  router.get('/:flightNumber/gate-options', deps.requireApiKey, (req, res) => {
++    const { flightNumber } = parseParams(flightNumberParam, req);
++    const { availableOnly } = parseQuery(gateOptionsQuery, req);
++    const { options, ...meta } = deps.gateChanges.gateOptions(flightNumber, { availableOnly });
++    res.json({ data: options, meta });
++  });
++
+   router.get('/:flightNumber/passengers', deps.requireApiKey, (req, res) => {
+     const { flightNumber } = parseParams(flightNumberParam, req);
+     const data = deps.passengers.manifest(flightNumber);
+diff --git a/src/routes/schemas.ts b/src/routes/schemas.ts
+index f75d6bb..3e235a8 100644
+--- a/src/routes/schemas.ts
++++ b/src/routes/schemas.ts
+@@ -30,6 +30,13 @@ export const gateChangeBody = z.object({
+   force: z.boolean().optional(),
+ });
+ 
++export const gateOptionsQuery = z.object({
++  availableOnly: z
++    .enum(['true', 'false'])
++    .optional()
++    .transform((v) => v === 'true'),
++});
++
+ export const pnrParam = z.object({ pnr: z.string().regex(/^[A-Za-z0-9]{6}$/, 'PNR must be 6 characters') });
+ 
+ export const passengerSearchQuery = z.object({ name: z.string().trim().min(2).max(60) });
+diff --git a/src/services/gateChangeService.ts b/src/services/gateChangeService.ts
+index 4f9a2ec..9f2190a 100644
+--- a/src/services/gateChangeService.ts
++++ b/src/services/gateChangeService.ts
+@@ -4,7 +4,7 @@ import { badRequest, conflict, notFound } from '../utils/errors.js';
+ import { newId } from '../utils/ids.js';
+ import type { Logger } from '../utils/logger.js';
+ import { formatIst, minutesBetween } from '../utils/time.js';
+-import { isKnownGate } from './gates.js';
++import { GATES, isKnownGate } from './gates.js';
+ import type { NotificationQueue } from './notificationQueue.js';
+ 
+ /** Two departures can't share a gate if their estimated departures are closer than this. */
+@@ -16,6 +16,33 @@ export interface GateChangeResult {
+   notifications: PassengerNotification[];
+ }
+ 
++export interface GateConflict {
++  flightNumber: string;
++  estimatedDeparture: string;
++  /** Absolute distance between the two estimated departures. */
++  minutesApart: number;
++}
++
++export interface GateOption {
++  gate: string;
++  /** True when this is the flight's present gate. */
++  current: boolean;
++  available: boolean;
++  conflicts: GateConflict[];
++}
++
++export interface GateOptions {
++  flightNumber: string;
++  turnaroundMinutes: number;
++  /** First available gate other than the current one, or null when there is none. */
++  recommendedGate: string | null;
++  options: GateOption[];
++}
++
++function minutesApart(a: Flight, b: Flight): number {
++  return Math.abs(minutesBetween(a.estimatedDeparture, b.estimatedDeparture));
++}
++
+ export class GateChangeService {
+   constructor(
+     private readonly repos: Repositories,
+@@ -29,20 +56,14 @@ export class GateChangeService {
+       .list({ gate })
+       .filter((other) => other.id !== flight.id)
+       .filter((other) => !['DEPARTED', 'CANCELLED', 'ARRIVED'].includes(other.status))
+-      .filter(
+-        (other) =>
+-          Math.abs(minutesBetween(other.estimatedDeparture, flight.estimatedDeparture)) <
+-          GATE_TURNAROUND_MINUTES,
+-      );
++      .filter((other) => minutesApart(other, flight) < GATE_TURNAROUND_MINUTES);
+   }
+ 
+   changeGate(flightNumber: string, newGate: string, options: { force?: boolean } = {}): GateChangeResult {
+     const flight = this.repos.flights.findByNumber(flightNumber);
+     if (!flight) throw notFound(`Flight ${flightNumber}`);
+     if (!isKnownGate(newGate)) throw badRequest(`Unknown gate ${newGate}`);
+-    if (['DEPARTED', 'ARRIVED', 'CANCELLED'].includes(flight.status)) {
+-      throw conflict(`Cannot change gate for a ${flight.status.toLowerCase()} flight`);
+-    }
++    this.assertGateChangeAllowed(flight);
+     if (flight.gate === newGate) {
+       return { flight, previousGate: newGate, notifications: [] };
+     }
+@@ -81,4 +102,40 @@ export class GateChangeService {
+     });
+     return { flight: updated, previousGate, notifications };
+   }
++
++  /** Availability of every known gate for this flight, using the same rule and guards as `changeGate`. */
++  gateOptions(flightNumber: string, filter: { availableOnly?: boolean } = {}): GateOptions {
++    const flight = this.repos.flights.findByNumber(flightNumber);
++    if (!flight) throw notFound(`Flight ${flightNumber}`);
++    this.assertGateChangeAllowed(flight);
++
++    const all = GATES.map((gate): GateOption => {
++      const conflicts = this.findConflicts(flight, gate)
++        .map((other) => ({
++          flightNumber: other.flightNumber,
++          estimatedDeparture: other.estimatedDeparture,
++          minutesApart: minutesApart(other, flight),
++        }))
++        .sort((a, b) => a.minutesApart - b.minutesApart || a.flightNumber.localeCompare(b.flightNumber));
++      return { gate, current: gate === flight.gate, available: conflicts.length === 0, conflicts };
++    }).sort(
++      (a, b) =>
++        Number(b.available) - Number(a.available) ||
++        Number(b.current) - Number(a.current) ||
++        Number(a.gate) - Number(b.gate),
++    );
++
++    return {
++      flightNumber: flight.flightNumber,
++      turnaroundMinutes: GATE_TURNAROUND_MINUTES,
++      recommendedGate: all.find((o) => o.available && !o.current)?.gate ?? null,
++      options: filter.availableOnly ? all.filter((o) => o.available) : all,
++    };
++  }
++
++  private assertGateChangeAllowed(flight: Flight): void {
++    if (['DEPARTED', 'ARRIVED', 'CANCELLED'].includes(flight.status)) {
++      throw conflict(`Cannot change gate for a ${flight.status.toLowerCase()} flight`);
++    }
++  }
+ }
+diff --git a/tests/gateOptions.test.ts b/tests/gateOptions.test.ts
+new file mode 100644
+index 0000000..4059875
+--- /dev/null
++++ b/tests/gateOptions.test.ts
+@@ -0,0 +1,185 @@
++import request from 'supertest';
++import { describe, expect, it, vi } from 'vitest';
++import { GATES } from '../src/services/gates.js';
++import { auth, buildTestApp } from './helpers.js';
++
++interface GateOptionBody {
++  gate: string;
++  current: boolean;
++  available: boolean;
++  conflicts: { flightNumber: string; estimatedDeparture: string; minutesApart: number }[];
++}
++
++const gateOptions = async (app: Parameters<typeof request>[0], flight: string, query = '') => {
++  const res = await request(app).get(`/api/flights/${flight}/gate-options${query}`).set(auth).expect(200);
++  return { options: res.body.data as GateOptionBody[], meta: res.body.meta };
++};
++
++describe('GET /api/flights/:flightNumber/gate-options', () => {
++  it('returns one entry per known gate', async () => {
++    const { app } = buildTestApp();
++    const { options } = await gateOptions(app, 'AI-503');
++    expect(options).toHaveLength(8);
++    expect(options.map((o) => o.gate).sort()).toEqual([...GATES].sort());
++  });
++
++  it('reports availability, conflicts and the current gate for AI-503', async () => {
++    const { app } = buildTestApp();
++    const { options, meta } = await gateOptions(app, 'AI-503');
++
++    expect(options.map((o) => o.gate)).toEqual(['12', '10', '11', '15', '16', '18', '14', '17']);
++    expect(options.filter((o) => o.available).map((o) => o.gate)).toEqual(['12', '10', '11', '15', '16', '18']);
++    expect(options.find((o) => o.current)).toMatchObject({ gate: '12', available: true, conflicts: [] });
++    expect(options.find((o) => o.gate === '14')).toEqual({
++      gate: '14',
++      current: false,
++      available: false,
++      conflicts: [{ flightNumber: 'AI-143', estimatedDeparture: '2026-12-16T05:20:00.000Z', minutesApart: 10 }],
++    });
++    expect(options.find((o) => o.gate === '17')).toMatchObject({
++      available: false,
++      conflicts: [{ flightNumber: 'AI-439', minutesApart: 10 }],
++    });
++    expect(meta).toEqual({ flightNumber: 'AI-503', turnaroundMinutes: 45, recommendedGate: '10' });
++  });
++
++  it('keeps the current gate first even when it is unavailable (AI-915 at gate 14)', async () => {
++    const { app } = buildTestApp();
++    const { options, meta } = await gateOptions(app, 'AI-915');
++
++    expect(options.find((o) => o.gate === '14')).toMatchObject({
++      current: true,
++      available: false,
++      conflicts: [{ flightNumber: 'AI-2415', minutesApart: 40 }],
++    });
++    // Unavailable group: current gate first, then ascending.
++    expect(options.map((o) => o.gate)).toEqual(['10', '11', '15', '16', '17', '18', '14', '12']);
++    expect(meta.recommendedGate).toBe('10');
++  });
++
++  it('ignores cancelled and departed flights when looking for conflicts', async () => {
++    const { app } = buildTestApp();
++    // AI-475 (cancelled) sits at gate 17 at 08:00, 30 minutes before AI-381 departs.
++    const { options } = await gateOptions(app, 'AI-381');
++    expect(options.find((o) => o.gate === '17')).toMatchObject({ available: true, conflicts: [] });
++  });
++
++  it('treats exactly 45 minutes as free and 44 minutes as a conflict', async () => {
++    const { app, repos } = buildTestApp();
++    const ai143 = repos.flights.findByNumber('AI-143')!;
++    // AI-503 is estimated at 05:10 UTC.
++    repos.flights.save({ ...ai143, estimatedDeparture: '2026-12-16T05:55:00.000Z' });
++    expect((await gateOptions(app, 'AI-503')).options.find((o) => o.gate === '14')?.available).toBe(true);
++
++    repos.flights.save({ ...ai143, estimatedDeparture: '2026-12-16T05:54:00.000Z' });
++    expect((await gateOptions(app, 'AI-503')).options.find((o) => o.gate === '14')).toMatchObject({
++      available: false,
++      conflicts: [{ flightNumber: 'AI-143', minutesApart: 44 }],
++    });
++  });
++
++  it('reports minutesApart as an absolute value and lists the closest conflict first', async () => {
++    const { app, repos } = buildTestApp();
++    // AI-805 (gate 12) leaves at 06:40. AI-173 (gate 17) is 25 minutes before it; move AI-543 (gate 17) to 10 minutes after.
++    const ai543 = repos.flights.findByNumber('AI-543')!;
++    repos.flights.save({ ...ai543, estimatedDeparture: '2026-12-16T06:50:00.000Z' });
++    const { options } = await gateOptions(app, 'AI-805');
++    expect(options.find((o) => o.gate === '17')?.conflicts).toEqual([
++      { flightNumber: 'AI-543', estimatedDeparture: '2026-12-16T06:50:00.000Z', minutesApart: 10 },
++      { flightNumber: 'AI-173', estimatedDeparture: '2026-12-16T06:15:00.000Z', minutesApart: 25 },
++    ]);
++  });
++
++  it('accepts flight numbers without a dash, in any case', async () => {
++    const { app } = buildTestApp();
++    expect((await gateOptions(app, 'ai503')).meta.flightNumber).toBe('AI-503');
++  });
++
++  it('does not change anything', async () => {
++    const { app, repos } = buildTestApp();
++    await gateOptions(app, 'AI-503');
++    expect(repos.flights.findByNumber('AI-503')?.gate).toBe('12');
++    expect(repos.events.forFlight('AI-503').some((e) => e.type === 'GATE_CHANGED')).toBe(false);
++  });
++
++  it('applies the same guards as a gate change', async () => {
++    const { app } = buildTestApp();
++    await request(app).get('/api/flights/AI-101/gate-options').set(auth).expect(409);
++    await request(app).get('/api/flights/AI-475/gate-options').set(auth).expect(409);
++    await request(app).get('/api/flights/AI-9999/gate-options').set(auth).expect(404);
++    const res = await request(app).get('/api/flights/FOO/gate-options').set(auth).expect(400);
++    expect(res.body.error.code).toBe('VALIDATION_ERROR');
++  });
++
++  it('requires the API key', async () => {
++    const { app } = buildTestApp();
++    await request(app).get('/api/flights/AI-503/gate-options').expect(401);
++    await request(app).get('/api/flights/AI-503/gate-options').set('x-api-key', 'wrong').expect(401);
++  });
++
++  describe('availableOnly', () => {
++    it('returns only available gates and still recommends a gate', async () => {
++      const { app } = buildTestApp();
++      const { options, meta } = await gateOptions(app, 'AI-503', '?availableOnly=true');
++      expect(options.map((o) => o.gate)).toEqual(['12', '10', '11', '15', '16', '18']);
++      expect(options.every((o) => o.available)).toBe(true);
++      expect(meta.recommendedGate).toBe('10');
++    });
++
++    it('returns every gate for availableOnly=false', async () => {
++      const { app } = buildTestApp();
++      expect((await gateOptions(app, 'AI-503', '?availableOnly=false')).options).toHaveLength(8);
++    });
++
++    it.each(['yes', '1', 'TRUE', ''])('rejects availableOnly=%j', async (value) => {
++      const { app } = buildTestApp();
++      const res = await request(app)
++        .get(`/api/flights/AI-503/gate-options?availableOnly=${value}`)
++        .set(auth)
++        .expect(400);
++      expect(res.body.error.code).toBe('VALIDATION_ERROR');
++    });
++
++    it('sets recommendedGate to null when no other gate is free', async () => {
++      const { app, repos } = buildTestApp();
++      const template = repos.flights.findByNumber('AI-805')!;
++      // Block every gate that is still free for AI-503 (estimated 05:10 UTC), except its own.
++      for (const gate of ['10', '11', '15', '16', '18']) {
++        repos.flights.save({
++          ...template,
++          id: `AI-9${gate}-2026-12-16`,
++          flightNumber: `AI-9${gate}`,
++          gate,
++          estimatedDeparture: '2026-12-16T05:10:00.000Z',
++        });
++      }
++      const { options, meta } = await gateOptions(app, 'AI-503');
++      expect(options.filter((o) => o.available).map((o) => o.gate)).toEqual(['12']);
++      expect(meta.recommendedGate).toBeNull();
++    });
++  });
++
++  describe('consistency with PATCH /gate', () => {
++    it('accepts exactly the gates reported available and rejects the unavailable ones', async () => {
++      const { app } = buildTestApp();
++      const { options } = await gateOptions(app, 'AI-503');
++      for (const option of options) {
++        const fresh = buildTestApp();
++        const res = await request(fresh.app).patch('/api/flights/AI-503/gate').set(auth).send({ gate: option.gate });
++        expect(res.status, `gate ${option.gate}`).toBe(option.available ? 200 : 409);
++        if (!option.available) {
++          for (const conflict of option.conflicts) expect(res.body.error.message).toContain(conflict.flightNumber);
++        }
++        await fresh.queue.drain();
++      }
++    });
++
++    it('reuses GateChangeService.findConflicts instead of copying the rule', async () => {
++      const { app, gateChanges } = buildTestApp();
++      const spy = vi.spyOn(gateChanges, 'findConflicts').mockReturnValue([]);
++      const { options } = await gateOptions(app, 'AI-503');
++      expect(spy).toHaveBeenCalledTimes(GATES.length);
++      expect(options.every((o) => o.available)).toBe(true);
++    });
++  });
++});

@@ -1,0 +1,5 @@
+# illustrative; check the Copilot app docs for current keys
+scripts:
+  dev: npm run dev
+  test: npm test
+server_ready_pattern: "Local:.*http://localhost:5173"

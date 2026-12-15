@@ -1,0 +1,185 @@
+diff --git a/README.md b/README.md
+index 506e1ae..9e2270f 100644
+--- a/README.md
++++ b/README.md
+@@ -54,7 +54,7 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ | GET | `/api/flights/:flightNumber/passengers` | key | Manifest (PII) |
+ | GET | `/api/flights/:flightNumber/manifest.csv` | key | Manifest CSV export |
+ | GET | `/api/gates` | – | Gates with their flights |
+-| GET | `/api/stats/on-time` | – | On-time performance |
++| GET | `/api/stats/on-time` | – | On-time performance (cancelled flights excluded from the percentage and average) |
+ | GET | `/api/bookings/:pnr` | – | Passenger self-service lookup (masked name) |
+ | GET | `/api/passengers?name=` | key | Passenger search |
+ | GET | `/api/notifications` | key | Outbound passenger notifications |
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..b41e422 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -110,12 +110,12 @@ components:
+     OnTimeStats:
+       type: object
+       properties:
+-        total: { type: integer }
+-        onTime: { type: integer }
+-        delayed: { type: integer }
+-        cancelled: { type: integer }
+-        onTimePercentage: { type: number }
+-        averageDelayMinutes: { type: integer }
++        total: { type: integer, description: Every flight, including cancelled ones }
++        onTime: { type: integer, description: Operated flights (not cancelled) with delayMinutes under 15 }
++        delayed: { type: integer, description: Operated flights (not cancelled) with delayMinutes of 15 or more }
++        cancelled: { type: integer, description: Cancelled flights; they are never counted as on time or delayed }
++        onTimePercentage: { type: number, description: 'onTime / (total - cancelled) as a percentage rounded to one decimal; 0 when no flight operated' }
++        averageDelayMinutes: { type: integer, description: Average delayMinutes over flights that did not cancel, rounded to the nearest minute; 0 when none }
+ paths:
+   /health:
+     get:
+@@ -228,6 +228,11 @@ paths:
+   /stats/on-time:
+     get:
+       summary: On-time performance for today
++      description: >
++        A flight is on time when it did not cancel and its delayMinutes is under 15. A cancelled flight is never
++        on time and never delayed: it only counts as `cancelled`, and it is excluded from `onTimePercentage`
++        (onTime / (total - cancelled), one decimal, 0 if no flight operated) and from `averageDelayMinutes`
++        (average delayMinutes of non-cancelled flights, nearest minute, 0 if none). `total` counts every flight.
+       responses:
+         '200': { description: Stats, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/OnTimeStats' } } } } } }
+   /bookings/{pnr}:
+diff --git a/src/services/delayCalculator.ts b/src/services/delayCalculator.ts
+index ad78a5d..7bbb0f1 100644
+--- a/src/services/delayCalculator.ts
++++ b/src/services/delayCalculator.ts
+@@ -18,7 +18,7 @@ export function classifyDelay(delayMinutes: number): DelayCategory {
+ }
+ 
+ export function isOnTime(flight: Flight): boolean {
+-  return flight.delayMinutes < ON_TIME_THRESHOLD_MINUTES;
++  return flight.status !== 'CANCELLED' && flight.delayMinutes < ON_TIME_THRESHOLD_MINUTES;
+ }
+ 
+ export interface OnTimeStats {
+@@ -30,18 +30,20 @@ export interface OnTimeStats {
+   averageDelayMinutes: number;
+ }
+ 
++/**
++ * A cancelled flight only counts as `cancelled`: it is never on time or delayed, and it is left out of the
++ * percentage and the average. `total` still counts every flight.
++ */
+ export function computeOnTimeStats(flights: readonly Flight[]): OnTimeStats {
+-  const total = flights.length;
+-  const cancelled = flights.filter((f) => f.status === 'CANCELLED').length;
+-  const onTime = flights.filter(isOnTime).length;
+-  const delayedFlights = flights.filter((f) => f.status !== 'CANCELLED' && !isOnTime(f));
+-  const totalDelay = flights.reduce((sum, f) => sum + f.delayMinutes, 0);
++  const operated = flights.filter((f) => f.status !== 'CANCELLED');
++  const onTime = operated.filter(isOnTime).length;
++  const totalDelay = operated.reduce((sum, f) => sum + f.delayMinutes, 0);
+   return {
+-    total,
++    total: flights.length,
+     onTime,
+-    delayed: delayedFlights.length,
+-    cancelled,
+-    onTimePercentage: total === 0 ? 0 : Math.round((onTime / total) * 1000) / 10,
+-    averageDelayMinutes: total === 0 ? 0 : Math.round(totalDelay / total),
++    delayed: operated.length - onTime,
++    cancelled: flights.length - operated.length,
++    onTimePercentage: operated.length === 0 ? 0 : Math.round((onTime / operated.length) * 1000) / 10,
++    averageDelayMinutes: operated.length === 0 ? 0 : Math.round(totalDelay / operated.length),
+   };
+ }
+diff --git a/tests/delayCalculator.test.ts b/tests/delayCalculator.test.ts
+index 22046fc..e4ff49c 100644
+--- a/tests/delayCalculator.test.ts
++++ b/tests/delayCalculator.test.ts
+@@ -32,15 +32,64 @@ describe('delay calculator', () => {
+     expect(isOnTime(flight({ delayMinutes: 15 }))).toBe(false);
+   });
+ 
++  it('never treats a cancelled flight as on time', () => {
++    expect(isOnTime(flight({ status: 'CANCELLED', delayMinutes: 0 }))).toBe(false);
++  });
++
+   it('computes on-time stats for the seeded day', () => {
+-    expect(computeOnTimeStats(buildSeedFlights('2026-12-16'))).toMatchObject({
++    // AI-475 is cancelled with delayMinutes 0. It used to be counted as on time (onTime 15, 75%); it now only
++    // counts as cancelled, so the percentage is 14 / (20 - 1).
++    expect(computeOnTimeStats(buildSeedFlights('2026-12-16'))).toEqual({
+       total: 20,
++      onTime: 14,
+       delayed: 5,
+       cancelled: 1,
++      onTimePercentage: 73.7,
+       averageDelayMinutes: 10,
+     });
+   });
+ 
++  it('computes stats when no flight is cancelled', () => {
++    const flights = [0, 10, 20, 30].map((delayMinutes) => flight({ status: 'DELAYED', delayMinutes }));
++    expect(computeOnTimeStats(flights)).toEqual({
++      total: 4,
++      onTime: 2,
++      delayed: 2,
++      cancelled: 0,
++      onTimePercentage: 50,
++      averageDelayMinutes: 15,
++    });
++  });
++
++  it('keeps a cancelled flight out of on time, delayed, the percentage and the average', () => {
++    const flights = [
++      flight({ status: 'SCHEDULED', delayMinutes: 0 }),
++      flight({ status: 'SCHEDULED', delayMinutes: 0 }),
++      flight({ status: 'DELAYED', delayMinutes: 20 }),
++      flight({ status: 'CANCELLED', delayMinutes: 90 }),
++    ];
++    expect(computeOnTimeStats(flights)).toEqual({
++      total: 4,
++      onTime: 2,
++      delayed: 1,
++      cancelled: 1,
++      onTimePercentage: 66.7,
++      averageDelayMinutes: 7,
++    });
++  });
++
++  it('returns zero percentage and average when every flight is cancelled', () => {
++    const flights = [flight({ status: 'CANCELLED', delayMinutes: 0 }), flight({ status: 'CANCELLED', delayMinutes: 45 })];
++    expect(computeOnTimeStats(flights)).toEqual({
++      total: 2,
++      onTime: 0,
++      delayed: 0,
++      cancelled: 2,
++      onTimePercentage: 0,
++      averageDelayMinutes: 0,
++    });
++  });
++
+   it('returns zeros for an empty list', () => {
+     expect(computeOnTimeStats([])).toEqual({
+       total: 0,
+diff --git a/tests/flights.test.ts b/tests/flights.test.ts
+index 87162c7..b565cf6 100644
+--- a/tests/flights.test.ts
++++ b/tests/flights.test.ts
+@@ -73,6 +73,18 @@ describe('misc endpoints', () => {
+     expect(res.body).toEqual({ status: 'ok', schemaVersion: 3 });
+   });
+ 
++  it('does not count the cancelled flight as on time in the on-time stats', async () => {
++    const res = await request(app).get('/api/stats/on-time').expect(200);
++    expect(res.body.data).toEqual({
++      total: 20,
++      onTime: 14,
++      delayed: 5,
++      cancelled: 1,
++      onTimePercentage: 73.7,
++      averageDelayMinutes: 10,
++    });
++  });
++
+   it('lists gates with their flights', async () => {
+     const res = await request(app).get('/api/gates').expect(200);
+     const gate17 = res.body.data.find((g: { gate: string }) => g.gate === '17');

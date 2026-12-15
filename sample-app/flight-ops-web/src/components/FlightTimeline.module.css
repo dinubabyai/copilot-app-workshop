@@ -1,0 +1,78 @@
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  position: relative;
+}
+
+.timeline::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--color-border);
+}
+
+.event {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 14px;
+  padding-bottom: 18px;
+}
+
+.event:last-child {
+  padding-bottom: 0;
+}
+
+.marker {
+  position: relative;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid var(--color-surface);
+  background: var(--color-aubergine);
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+
+.delay_updated .marker {
+  background: var(--color-brand);
+}
+
+.gate_changed .marker {
+  background: var(--color-gold);
+}
+
+.boarding_started .marker {
+  background: var(--color-success);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.type {
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.time {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.message {
+  margin: 2px 0 0;
+}
+
+.empty {
+  color: var(--color-text-secondary);
+  margin: 0;
+}

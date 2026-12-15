@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Gate board</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --surface: var(--background-color-default, Canvas);
+            --ink: var(--text-color-default, CanvasText);
+            --muted: var(--text-color-muted, CanvasText);
+            --line: var(--border-color-default, GrayText);
+            --focus: var(--color-focus-outline, Highlight);
+        }
+        body {
+            margin: 0;
+            padding: clamp(12px, 3vw, 28px);
+            background: var(--surface);
+            color: var(--ink);
+            font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+        }
+        h1, h2, p { margin: 0; }
+        h1 { font-size: var(--text-title-large, 26px); line-height: 1.15; }
+        h2 { font-size: 18px; }
+        header > p, .count, .empty, .status { color: var(--muted); }
+        header > p { margin-top: 6px; }
+        #notice { min-height: 1.45em; margin: 10px 0; }
+        #error:not(:empty) { font-weight: 600; }
+        #board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+        section { min-width: 0; border-top: 2px solid var(--line); padding: 8px 4px; }
+        section[data-target] { outline: 2px solid var(--focus); outline-offset: 2px; }
+        .gate-heading, .flight-line { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+        .gate-heading { margin-bottom: 10px; }
+        .flight-line time, .count { font-variant-numeric: tabular-nums; }
+        .flight-line time { font-size: 18px; font-weight: 600; }
+        ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+        li { border: 1px solid var(--line); border-radius: 6px; padding: 9px; cursor: grab; }
+        .city { overflow-wrap: anywhere; }
+        select { margin-top: 8px; min-height: 30px; max-width: 100%; font: inherit; }
+        select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+        @media (max-width: 600px) {
+            #board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 300px) {
+            #board { grid-template-columns: minmax(0, 1fr); }
+        }
+    </style>
+    <script type="module" src="board.js"></script>
+</head>
+<body>
+    <main>
+        <header>
+            <h1>Gate board</h1>
+            <p>DEL Terminal 3 · Demo departures · Times in IST</p>
+        </header>
+        <div id="notice">
+            <p id="status" role="status">Loading departures…</p>
+            <p id="error" role="alert"></p>
+        </div>
+        <div id="board" aria-label="Departure gates"></div>
+    </main>
+</body>
+</html>

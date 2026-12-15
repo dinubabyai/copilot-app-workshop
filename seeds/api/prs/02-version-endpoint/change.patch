@@ -1,0 +1,66 @@
+diff --git a/README.md b/README.md
+index 506e1ae..de6af9c 100644
+--- a/README.md
++++ b/README.md
+@@ -59,6 +59,7 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ | GET | `/api/passengers?name=` | key | Passenger search |
+ | GET | `/api/notifications` | key | Outbound passenger notifications |
+ | GET | `/api/ops-alerts` | key | Delay alerts raised for operations |
++| GET | `/api/version` | – | Service name and database schema version |
+ 
+ ## Architecture
+ 
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..f438db7 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -261,3 +261,8 @@ paths:
+       security: [{ apiKey: [] }]
+       responses:
+         '200': { description: Alerts }
++  /version:
++    get:
++      summary: Service name and database schema version
++      responses:
++        '200': { description: Version info, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { service: { type: string }, schemaVersion: { type: integer } } } } } } } }
+diff --git a/src/routes/operations.ts b/src/routes/operations.ts
+index 22dc040..2415efe 100644
+--- a/src/routes/operations.ts
++++ b/src/routes/operations.ts
+@@ -3,6 +3,7 @@ import { parseParams, parseQuery } from '../middleware/validate.js';
+ import type { FlightService } from '../services/flightService.js';
+ import { GATES } from '../services/gates.js';
+ import type { PassengerService } from '../services/passengerService.js';
++import { LATEST_SCHEMA_VERSION } from '../store/migrations/index.js';
+ import type { Repositories } from '../store/repositories.js';
+ import { notificationsQuery, passengerSearchQuery, pnrParam } from './schemas.js';
+ 
+@@ -48,5 +49,9 @@ export function operationsRoutes(deps: {
+     res.json({ data: deps.repos.opsAlerts.list() });
+   });
+ 
++  router.get('/version', (_req, res) => {
++    res.json({ data: { service: 'flight-ops-api', schemaVersion: LATEST_SCHEMA_VERSION } });
++  });
++
+   return router;
+ }
+diff --git a/tests/version.test.ts b/tests/version.test.ts
+new file mode 100644
+index 0000000..2d12c46
+--- /dev/null
++++ b/tests/version.test.ts
+@@ -0,0 +1,13 @@
++import request from 'supertest';
++import { describe, expect, it } from 'vitest';
++import { LATEST_SCHEMA_VERSION } from '../src/store/migrations/index.js';
++import { buildTestApp } from './helpers.js';
++
++describe('GET /api/version', () => {
++  const { app } = buildTestApp();
++
++  it('returns the service name and schema version without authentication', async () => {
++    const res = await request(app).get('/api/version').expect(200);
++    expect(res.body.data).toEqual({ service: 'flight-ops-api', schemaVersion: LATEST_SCHEMA_VERSION });
++  });
++});

@@ -1,0 +1,101 @@
+diff --git a/src/app.ts b/src/app.ts
+index 9bfdd1c..12099e9 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -74,7 +74,7 @@ export function createApp(options: AppOptions = {}): AppContext {
+   });
+   app.use('/api/flights', flightRoutes({ flights, gateChanges, passengers, requireApiKey: apiKeyGuard }));
+   app.use('/api/gates', gateScheduleRoutes({ flights }));
+-  app.use('/api', operationsRoutes({ flights, passengers, repos, requireApiKey: apiKeyGuard }));
++  app.use('/api', operationsRoutes({ flights, passengers, repos, queue, logger, requireApiKey: apiKeyGuard }));
+ 
+   app.use(notFoundHandler);
+   app.use(errorHandler(logger));
+diff --git a/src/routes/operations.ts b/src/routes/operations.ts
+index 22dc040..16eefd1 100644
+--- a/src/routes/operations.ts
++++ b/src/routes/operations.ts
+@@ -3,13 +3,18 @@ import { parseParams, parseQuery } from '../middleware/validate.js';
+ import type { FlightService } from '../services/flightService.js';
+ import { GATES } from '../services/gates.js';
+ import type { PassengerService } from '../services/passengerService.js';
++import type { NotificationQueue } from '../services/notificationQueue.js';
+ import type { Repositories } from '../store/repositories.js';
++import { notFound } from '../utils/errors.js';
++import type { Logger } from '../utils/logger.js';
+ import { notificationsQuery, passengerSearchQuery, pnrParam } from './schemas.js';
+ 
+ export function operationsRoutes(deps: {
+   flights: FlightService;
+   passengers: PassengerService;
+   repos: Repositories;
++  queue: NotificationQueue;
++  logger: Logger;
+   requireApiKey: RequestHandler;
+ }): Router {
+   const router = Router();
+@@ -48,5 +53,21 @@ export function operationsRoutes(deps: {
+     res.json({ data: deps.repos.opsAlerts.list() });
+   });
+ 
++  router.post('/bookings/:pnr/boarding-pass/resend', deps.requireApiKey, (req, res) => {
++    const pnr = req.params.pnr as string;
++    const passenger = deps.repos.passengers.findByPnr(pnr);
++    if (!passenger) throw notFound(`Booking ${pnr}`);
++
++    deps.logger.info(`Resending boarding pass to ${passenger.name} (PNR ${pnr})`);
++    const queued = deps.queue.enqueue({
++      passenger,
++      flightNumber: passenger.flightNumber,
++      kind: 'GATE_CHANGE',
++      message: `Your boarding pass for ${passenger.flightNumber} (seat ${passenger.seat}) has been re-sent.`,
++    });
++
++    res.json({ data: { queued: queued.length } });
++  });
++
+   return router;
+ }
+diff --git a/tests/boardingPassResend.test.ts b/tests/boardingPassResend.test.ts
+new file mode 100644
+index 0000000..88f1734
+--- /dev/null
++++ b/tests/boardingPassResend.test.ts
+@@ -0,0 +1,37 @@
++import request from 'supertest';
++import { describe, expect, it } from 'vitest';
++import { auth, buildTestApp } from './helpers.js';
++
++describe('POST /api/bookings/:pnr/boarding-pass/resend', () => {
++  const { app, repos, queue, senders } = buildTestApp();
++  const passenger = repos.passengers.byFlight('AI-503')[0]!;
++
++  it('accepts the request and reports how many notifications were queued', async () => {
++    const res = await request(app).post(`/api/bookings/${passenger.pnr}/boarding-pass/resend`).set(auth).expect(202);
++    expect(res.body.data.queued).toBe(passenger.notificationPreferences.channels.length);
++    await queue.drain();
++  });
++
++  it('records a BOARDING notification for every preferred channel', async () => {
++    await request(app).post(`/api/bookings/${passenger.pnr}/boarding-pass/resend`).set(auth);
++    await queue.drain();
++    const kinds = repos.notifications.list({ passengerId: passenger.id }).map((n) => n.kind);
++    expect(kinds.length).toBeGreaterThan(0);
++    expect(new Set(kinds)).toEqual(new Set(['BOARDING']));
++  });
++
++  it('delivers the message on the passenger channels', async () => {
++    const before = senders.sent.length;
++    await request(app).post(`/api/bookings/${passenger.pnr}/boarding-pass/resend`).set(auth);
++    await queue.drain();
++    expect(senders.sent.length - before).toBe(passenger.notificationPreferences.channels.length);
++  });
++
++  it('requires the API key', async () => {
++    await request(app).post(`/api/bookings/${passenger.pnr}/boarding-pass/resend`).expect(401);
++  });
++
++  it('returns 404 for an unknown booking', async () => {
++    await request(app).post('/api/bookings/ZZZZZZ/boarding-pass/resend').set(auth).expect(404);
++  });
++});

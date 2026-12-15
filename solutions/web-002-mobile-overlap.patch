@@ -1,0 +1,89 @@
+diff --git a/src/components/FlightCard.module.css b/src/components/FlightCard.module.css
+index 1da9ca8..bc6aba6 100644
+--- a/src/components/FlightCard.module.css
++++ b/src/components/FlightCard.module.css
+@@ -157,17 +157,9 @@
+ 
+ @media (max-width: 480px) {
+   .card {
+-    grid-template-areas:
+-      'head gate'
+-      'times times'
+-      'footer footer';
+     padding: 14px 14px 12px;
+   }
+ 
+-  .head {
+-    padding-right: 0;
+-  }
+-
+   .destination {
+     font-size: 1.1rem;
+   }
+diff --git a/tests/e2e/flight-card-mobile.spec.ts b/tests/e2e/flight-card-mobile.spec.ts
+new file mode 100644
+index 0000000..34fcec9
+--- /dev/null
++++ b/tests/e2e/flight-card-mobile.spec.ts
+@@ -0,0 +1,61 @@
++import { expect, test, type Locator, type Page } from '@playwright/test';
++
++interface Box {
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++}
++
++async function boxOf(locator: Locator, name: string): Promise<Box> {
++  await expect(locator, `${name} is visible`).toBeVisible();
++  const box = await locator.boundingBox();
++  if (!box) throw new Error(`${name} has no bounding box`);
++  return box;
++}
++
++function intersects(a: Box, b: Box): boolean {
++  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
++}
++
++async function openBoard(page: Page, width: number) {
++  await page.setViewportSize({ width, height: 844 });
++  await page.goto('/');
++  await expect(page.getByTestId('flight-card')).toHaveCount(20);
++}
++
++test.describe('Flight card layout on small screens', () => {
++  for (const width of [320, 375, 390, 480]) {
++    for (const flightNumber of ['AI-503', 'AI-915']) {
++      test(`${flightNumber}: delay badge and gate number do not overlap at ${width}px`, async ({ page }) => {
++        await openBoard(page, width);
++        const card = page.locator(`[data-flight-number="${flightNumber}"]`);
++
++        const badge = await boxOf(card.getByTestId('delay-badge'), 'delay badge');
++        const gate = await boxOf(card.getByTestId('gate-number'), 'gate number');
++        const cardBox = await boxOf(card, 'card');
++
++        expect(intersects(badge, gate), 'delay badge vs gate number').toBe(false);
++        expect(badge.x).toBeGreaterThanOrEqual(cardBox.x);
++        expect(badge.x + badge.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
++        expect(gate.x + gate.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
++      });
++    }
++
++    test(`the board does not scroll sideways at ${width}px`, async ({ page }) => {
++      await openBoard(page, width);
++      const overflow = await page.evaluate(
++        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
++      );
++      expect(overflow).toBeLessThanOrEqual(0);
++    });
++  }
++
++  test('desktop layout still shows the badge and gate number apart', async ({ page }) => {
++    await openBoard(page, 1280);
++    const card = page.locator('[data-flight-number="AI-503"]');
++    const badge = await boxOf(card.getByTestId('delay-badge'), 'delay badge');
++    const gate = await boxOf(card.getByTestId('gate-number'), 'gate number');
++    expect(intersects(badge, gate), 'delay badge vs gate number').toBe(false);
++  });
++});

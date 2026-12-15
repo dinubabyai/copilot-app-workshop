@@ -1,0 +1,409 @@
+diff --git a/src/api/mockData.test.ts b/src/api/mockData.test.ts
+index b1a660c..de2497f 100644
+--- a/src/api/mockData.test.ts
++++ b/src/api/mockData.test.ts
+@@ -24,6 +24,21 @@ describe('mock data', () => {
+     expect(formatTimeIST(flight!.estimatedArrival)).toBe('13:30 IST');
+   });
+ 
++  it('carries the same delay reasons as the API seed', () => {
++    const reasons = Object.fromEntries(
++      buildMockFlights(NOW)
++        .filter((f) => f.delayReason)
++        .map((f) => [f.flightNumber, f.delayReason]),
++    );
++    expect(reasons).toEqual({
++      'AI-503': 'WEATHER',
++      'AI-2803': 'LATE_INBOUND',
++      'AI-915': 'ATC',
++      'AI-127': 'TECHNICAL',
++    });
++    expect(findMockFlight('AI-101', NOW)!.delayReason).toBeNull();
++  });
++
+   it('creates a chronological event timeline', () => {
+     const events = buildMockEvents(findMockFlight('AI-503', NOW)!);
+     expect(events.map((e) => e.type)).toEqual(['STATUS_CHANGED', 'GATE_CHANGED', 'DELAY_UPDATED']);
+diff --git a/src/api/mockData.ts b/src/api/mockData.ts
+index 1f56aed..26d7b23 100644
+--- a/src/api/mockData.ts
++++ b/src/api/mockData.ts
+@@ -1,6 +1,6 @@
+ import seedFlights from './seed-flights.json';
+ import { lookupAirport } from './airports';
+-import type { Flight, FlightEvent, FlightQuery, FlightStatus, OnTimeStats } from './types';
++import type { DelayReason, Flight, FlightEvent, FlightQuery, FlightStatus, OnTimeStats } from './types';
+ import { addMinutes, formatTimeIST, toISTDateKey } from '../utils/time';
+ import { matchesQuery } from '../utils/flightFilters';
+ 
+@@ -13,6 +13,7 @@ export interface SeedFlight {
+   gate: string;
+   status: FlightStatus;
+   delayMinutes: number;
++  delayReason?: DelayReason;
+   aircraft: string;
+   registration: string;
+ }
+@@ -48,6 +49,7 @@ export function buildFlight(seed: SeedFlight, now: Date = new Date()): Flight {
+     gate: seed.gate,
+     status: seed.status,
+     delayMinutes: delay,
++    delayReason: seed.delayReason ?? null,
+     aircraft: { type: seed.aircraft, registration: seed.registration },
+     updatedAt: addMinutes(scheduledDeparture, -30),
+   };
+diff --git a/src/api/seed-flights.json b/src/api/seed-flights.json
+index 9645950..c3ebda2 100644
+--- a/src/api/seed-flights.json
++++ b/src/api/seed-flights.json
+@@ -2,18 +2,18 @@
+   {"flightNumber":"AI-101","origin":"DEL","destination":"JFK","departure":"02:10","durationMin":960,"gate":"12","status":"DEPARTED","delayMinutes":0,"aircraft":"B777-300ER","registration":"VT-ALJ"},
+   {"flightNumber":"AI-111","origin":"DEL","destination":"LHR","departure":"03:05","durationMin":585,"gate":"14","status":"DEPARTED","delayMinutes":15,"aircraft":"B787-8","registration":"VT-ANP"},
+   {"flightNumber":"AI-865","origin":"DEL","destination":"BOM","departure":"03:40","durationMin":130,"gate":"15","status":"DEPARTED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTB"},
+-  {"flightNumber":"AI-503","origin":"DEL","destination":"BLR","departure":"04:30","durationMin":170,"gate":"12","status":"DELAYED","delayMinutes":40,"aircraft":"A320neo","registration":"VT-EXN"},
++  {"flightNumber":"AI-503","origin":"DEL","destination":"BLR","departure":"04:30","durationMin":170,"gate":"12","status":"DELAYED","delayMinutes":40,"delayReason":"WEATHER","aircraft":"A320neo","registration":"VT-EXN"},
+   {"flightNumber":"AI-439","origin":"DEL","destination":"HYD","departure":"05:00","durationMin":135,"gate":"17","status":"BOARDING","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXF"},
+   {"flightNumber":"AI-143","origin":"DEL","destination":"CDG","departure":"05:20","durationMin":570,"gate":"14","status":"BOARDING","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANR"},
+-  {"flightNumber":"AI-2803","origin":"DEL","destination":"MAA","departure":"05:45","durationMin":165,"gate":"15","status":"DELAYED","delayMinutes":25,"aircraft":"A321neo","registration":"VT-RTD"},
++  {"flightNumber":"AI-2803","origin":"DEL","destination":"MAA","departure":"05:45","durationMin":165,"gate":"15","status":"DELAYED","delayMinutes":25,"delayReason":"LATE_INBOUND","aircraft":"A321neo","registration":"VT-RTD"},
+   {"flightNumber":"AI-173","origin":"DEL","destination":"SFO","departure":"06:15","durationMin":945,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"B777-200LR","registration":"VT-AEF"},
+   {"flightNumber":"AI-805","origin":"DEL","destination":"CCU","departure":"06:40","durationMin":140,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXR"},
+-  {"flightNumber":"AI-915","origin":"DEL","destination":"DXB","departure":"07:10","durationMin":220,"gate":"14","status":"DELAYED","delayMinutes":75,"aircraft":"A321neo","registration":"VT-RTF"},
++  {"flightNumber":"AI-915","origin":"DEL","destination":"DXB","departure":"07:10","durationMin":220,"gate":"14","status":"DELAYED","delayMinutes":75,"delayReason":"ATC","aircraft":"A321neo","registration":"VT-RTF"},
+   {"flightNumber":"AI-301","origin":"DEL","destination":"SYD","departure":"07:35","durationMin":750,"gate":"15","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-9","registration":"VT-AWA"},
+   {"flightNumber":"AI-475","origin":"DEL","destination":"PNQ","departure":"08:00","durationMin":125,"gate":"17","status":"CANCELLED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXH"},
+   {"flightNumber":"AI-381","origin":"DEL","destination":"SIN","departure":"08:30","durationMin":340,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A350-900","registration":"VT-JRA"},
+   {"flightNumber":"AI-2415","origin":"DEL","destination":"GOI","departure":"09:05","durationMin":150,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXK"},
+-  {"flightNumber":"AI-127","origin":"DEL","destination":"ORD","departure":"09:40","durationMin":900,"gate":"15","status":"DELAYED","delayMinutes":35,"aircraft":"B777-300ER","registration":"VT-ALM"},
++  {"flightNumber":"AI-127","origin":"DEL","destination":"ORD","departure":"09:40","durationMin":900,"gate":"15","status":"DELAYED","delayMinutes":35,"delayReason":"TECHNICAL","aircraft":"B777-300ER","registration":"VT-ALM"},
+   {"flightNumber":"AI-543","origin":"DEL","destination":"COK","departure":"10:10","durationMin":195,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTH"},
+   {"flightNumber":"AI-315","origin":"DEL","destination":"HKG","departure":"10:45","durationMin":330,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANS"},
+   {"flightNumber":"AI-9643","origin":"DEL","destination":"JAI","departure":"11:20","durationMin":60,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"ATR 72-600","registration":"VT-AIX"},
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 7011e40..cee7386 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -20,6 +20,8 @@ export interface Aircraft {
+   registration: string;
+ }
+ 
++export type DelayReason = 'WEATHER' | 'ATC' | 'TECHNICAL' | 'CREW' | 'LATE_INBOUND';
++
+ export interface Flight {
+   id: string;
+   flightNumber: string;
+@@ -34,6 +36,8 @@ export interface Flight {
+   gate: string;
+   status: FlightStatus;
+   delayMinutes: number;
++  /** Absent on API versions before FOPS-API-003; `null` when the flight has no reason. */
++  delayReason?: DelayReason | null;
+   aircraft: Aircraft;
+   updatedAt: string;
+ }
+diff --git a/src/components/FlightCard.module.css b/src/components/FlightCard.module.css
+index 1da9ca8..a6ed9c1 100644
+--- a/src/components/FlightCard.module.css
++++ b/src/components/FlightCard.module.css
+@@ -74,6 +74,15 @@
+   text-overflow: ellipsis;
+ }
+ 
++.reason {
++  display: block;
++  margin-top: 6px;
++  font-size: 0.8rem;
++  font-weight: 600;
++  color: var(--color-text-secondary);
++  overflow-wrap: anywhere;
++}
++
+ .times {
+   grid-area: times;
+   display: flex;
+diff --git a/src/components/FlightCard.test.tsx b/src/components/FlightCard.test.tsx
+index 80734d5..c3b9d7f 100644
+--- a/src/components/FlightCard.test.tsx
++++ b/src/components/FlightCard.test.tsx
+@@ -49,4 +49,39 @@ describe('FlightCard', () => {
+     expect(screen.getByText('—')).toBeInTheDocument();
+     expect(screen.getByText('Cancelled')).toBeInTheDocument();
+   });
++
++  describe('delay reason', () => {
++    const delayed = findMockFlight('AI-503', NOW)!;
++
++    it('shows the reason for a delayed flight', () => {
++      renderCard({ ...delayed, delayReason: 'WEATHER' });
++      expect(screen.getByTestId('delay-reason')).toHaveTextContent('Reason: Weather');
++    });
++
++    it('shows the reasons carried by the offline mock data', () => {
++      renderCard(findMockFlight('AI-915', NOW)!);
++      expect(screen.getByTestId('delay-reason')).toHaveTextContent('Reason: Air traffic control');
++    });
++
++    it.each([
++      ['a null reason', { ...delayed, delayReason: null }],
++      ['a missing reason (older API)', { ...delayed, delayReason: undefined }],
++      ['an unknown reason', { ...delayed, delayReason: 'RAIN' as unknown as Flight['delayReason'] }],
++    ])('renders nothing for a delayed flight with %s', (_name, flight: Flight) => {
++      renderCard(flight);
++      expect(screen.queryByTestId('delay-reason')).not.toBeInTheDocument();
++      expect(screen.queryByText(/Reason:/)).not.toBeInTheDocument();
++      expect(screen.getByTestId('delay-badge')).toBeInTheDocument();
++    });
++
++    it('never shows a reason on a flight that is not delayed', () => {
++      renderCard({ ...findMockFlight('AI-439', NOW)!, delayReason: 'CREW' });
++      expect(screen.queryByTestId('delay-reason')).not.toBeInTheDocument();
++    });
++
++    it('never shows a reason on a cancelled flight', () => {
++      renderCard({ ...delayed, status: 'CANCELLED', delayReason: 'CREW' });
++      expect(screen.queryByTestId('delay-reason')).not.toBeInTheDocument();
++    });
++  });
+ });
+diff --git a/src/components/FlightCard.tsx b/src/components/FlightCard.tsx
+index 9bbbddb..d0b02b1 100644
+--- a/src/components/FlightCard.tsx
++++ b/src/components/FlightCard.tsx
+@@ -1,5 +1,6 @@
+ import { Link } from 'react-router-dom';
+ import type { Flight } from '../api/types';
++import { delayReasonLabel } from '../utils/delayReason';
+ import { formatTimeIST } from '../utils/time';
+ import { DelayBadge } from './DelayBadge';
+ import { StatusPill } from './StatusPill';
+@@ -11,6 +12,7 @@ interface FlightCardProps {
+ 
+ export function FlightCard({ flight }: FlightCardProps) {
+   const isDelayed = flight.delayMinutes > 0 && flight.status !== 'CANCELLED';
++  const reasonLabel = isDelayed ? delayReasonLabel(flight.delayReason) : undefined;
+   const cardClass = flight.status === 'CANCELLED' ? `${styles.card} ${styles.cancelled}` : styles.card;
+ 
+   return (
+@@ -23,6 +25,11 @@ export function FlightCard({ flight }: FlightCardProps) {
+             <span className={styles.destCode}>{flight.destination.code}</span>
+           </span>
+           <span className={styles.airport}>{flight.destination.airport}</span>
++          {reasonLabel && (
++            <span className={styles.reason} data-testid="delay-reason">
++              Reason: {reasonLabel}
++            </span>
++          )}
+         </div>
+ 
+         <dl className={styles.times}>
+diff --git a/src/pages/FlightDetail.module.css b/src/pages/FlightDetail.module.css
+index 0126a04..6545425 100644
+--- a/src/pages/FlightDetail.module.css
++++ b/src/pages/FlightDetail.module.css
+@@ -35,6 +35,12 @@
+   letter-spacing: 0.03em;
+ }
+ 
++.reason {
++  font-size: 1rem;
++  font-weight: 600;
++  color: var(--color-gold-soft);
++}
++
+ .route {
+   display: grid;
+   grid-template-columns: 1fr auto 1fr;
+diff --git a/src/pages/FlightDetail.test.tsx b/src/pages/FlightDetail.test.tsx
+new file mode 100644
+index 0000000..5e6bb88
+--- /dev/null
++++ b/src/pages/FlightDetail.test.tsx
+@@ -0,0 +1,29 @@
++import { render, screen } from '@testing-library/react';
++import { MemoryRouter, Route, Routes } from 'react-router-dom';
++import { describe, expect, it, vi } from 'vitest';
++import { FlightDetail } from './FlightDetail';
++
++function renderDetail(flightNumber: string) {
++  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
++  return render(
++    <MemoryRouter initialEntries={[`/flights/${flightNumber}`]}>
++      <Routes>
++        <Route path="/flights/:flightNumber" element={<FlightDetail />} />
++      </Routes>
++    </MemoryRouter>,
++  );
++}
++
++describe('FlightDetail delay reason', () => {
++  it('shows the reason in the status header of a delayed flight', async () => {
++    renderDetail('AI-503');
++    expect(await screen.findByTestId('delay-reason')).toHaveTextContent('Reason: Weather');
++    expect(screen.getByTestId('delay-badge')).toHaveTextContent('+40 min');
++  });
++
++  it('shows nothing extra for a flight without a delay reason', async () => {
++    renderDetail('AI-439');
++    await screen.findByRole('heading', { level: 1, name: 'AI-439' });
++    expect(screen.queryByTestId('delay-reason')).not.toBeInTheDocument();
++  });
++});
+diff --git a/src/pages/FlightDetail.tsx b/src/pages/FlightDetail.tsx
+index 439bd89..c95476e 100644
+--- a/src/pages/FlightDetail.tsx
++++ b/src/pages/FlightDetail.tsx
+@@ -4,6 +4,7 @@ import { FlightTimeline } from '../components/FlightTimeline';
+ import { StateMessage } from '../components/StateMessage';
+ import { StatusPill } from '../components/StatusPill';
+ import { useFlightDetail } from '../hooks/useFlightDetail';
++import { delayReasonLabel } from '../utils/delayReason';
+ import { formatDateIST, formatDuration, formatTimeIST, minutesBetween } from '../utils/time';
+ import styles from './FlightDetail.module.css';
+ 
+@@ -59,6 +60,7 @@ export function FlightDetail() {
+ 
+   const { flight, events } = state;
+   const isDelayed = flight.delayMinutes > 0 && flight.status !== 'CANCELLED';
++  const reasonLabel = isDelayed ? delayReasonLabel(flight.delayReason) : undefined;
+   const duration = minutesBetween(flight.scheduledDeparture, flight.scheduledArrival);
+ 
+   return (
+@@ -71,6 +73,11 @@ export function FlightDetail() {
+           </h1>
+           <StatusPill status={flight.status} size="large" />
+           {isDelayed && <DelayBadge delayMinutes={flight.delayMinutes} />}
++          {reasonLabel && (
++            <span className={styles.reason} data-testid="delay-reason">
++              Reason: {reasonLabel}
++            </span>
++          )}
+         </div>
+         <div className={styles.route}>
+           <div className={styles.place}>
+diff --git a/src/utils/delayReason.test.ts b/src/utils/delayReason.test.ts
+new file mode 100644
+index 0000000..91af77f
+--- /dev/null
++++ b/src/utils/delayReason.test.ts
+@@ -0,0 +1,21 @@
++import { describe, expect, it } from 'vitest';
++import { delayReasonLabel } from './delayReason';
++
++describe('delayReasonLabel', () => {
++  it.each([
++    ['WEATHER', 'Weather'],
++    ['ATC', 'Air traffic control'],
++    ['TECHNICAL', 'Technical'],
++    ['CREW', 'Crew'],
++    ['LATE_INBOUND', 'Late inbound aircraft'],
++  ])('maps %s to "%s"', (reason, label) => {
++    expect(delayReasonLabel(reason)).toBe(label);
++  });
++
++  it.each([null, undefined, 'RAIN', '', 'weather', 'constructor', 'toString', '__proto__'])(
++    'returns undefined for %j',
++    (reason) => {
++      expect(delayReasonLabel(reason)).toBeUndefined();
++    },
++  );
++});
+diff --git a/src/utils/delayReason.ts b/src/utils/delayReason.ts
+new file mode 100644
+index 0000000..a2ff381
+--- /dev/null
++++ b/src/utils/delayReason.ts
+@@ -0,0 +1,15 @@
++import type { DelayReason } from '../api/types';
++
++const DELAY_REASON_LABELS: Record<DelayReason, string> = {
++  WEATHER: 'Weather',
++  ATC: 'Air traffic control',
++  TECHNICAL: 'Technical',
++  CREW: 'Crew',
++  LATE_INBOUND: 'Late inbound aircraft',
++};
++
++/** Plain-language label for a delay reason; `undefined` for null, missing or unrecognised values. */
++export function delayReasonLabel(reason: string | null | undefined): string | undefined {
++  if (typeof reason !== 'string' || !Object.hasOwn(DELAY_REASON_LABELS, reason)) return undefined;
++  return DELAY_REASON_LABELS[reason as DelayReason];
++}
+diff --git a/tests/e2e/delay-reason.spec.ts b/tests/e2e/delay-reason.spec.ts
+new file mode 100644
+index 0000000..26d3108
+--- /dev/null
++++ b/tests/e2e/delay-reason.spec.ts
+@@ -0,0 +1,73 @@
++import AxeBuilder from '@axe-core/playwright';
++import { expect, test, type Locator } from '@playwright/test';
++
++interface Box {
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++}
++
++async function boxOf(locator: Locator, name: string): Promise<Box> {
++  await expect(locator, `${name} is visible`).toBeVisible();
++  const box = await locator.boundingBox();
++  if (!box) throw new Error(`${name} has no bounding box`);
++  return box;
++}
++
++function intersects(a: Box, b: Box): boolean {
++  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
++}
++
++test.describe('Delay reason', () => {
++  test('board shows the reason on delayed cards', async ({ page }) => {
++    await page.goto('/');
++
++    await expect(page.locator('[data-flight-number="AI-503"]')).toContainText('Reason: Weather');
++    await expect(page.locator('[data-flight-number="AI-915"]')).toContainText('Reason: Air traffic control');
++    await expect(page.locator('[data-flight-number="AI-2803"]')).toContainText('Reason: Late inbound aircraft');
++    await expect(page.locator('[data-flight-number="AI-127"]')).toContainText('Reason: Technical');
++    await expect(page.getByTestId('delay-reason')).toHaveCount(4);
++    await expect(page.locator('[data-flight-number="AI-111"]').getByTestId('delay-reason')).toHaveCount(0);
++  });
++
++  test('flight page shows the reason in the status header', async ({ page }) => {
++    await page.goto('/flights/AI-503');
++
++    await expect(page.getByTestId('delay-reason')).toHaveText('Reason: Weather');
++  });
++
++  test('reason text has no colour-contrast violations', async ({ page }) => {
++    await page.goto('/');
++    await expect(page.getByTestId('delay-reason')).toHaveCount(4);
++    const board = await new AxeBuilder({ page })
++      .include('[data-testid="delay-reason"]')
++      .withRules(['color-contrast'])
++      .analyze();
++    expect(board.violations).toEqual([]);
++    expect(board.passes.length).toBeGreaterThan(0);
++
++    await page.goto('/flights/AI-503');
++    await expect(page.getByTestId('delay-reason')).toBeVisible();
++    const detail = await new AxeBuilder({ page })
++      .include('[data-testid="delay-reason"]')
++      .withRules(['color-contrast'])
++      .analyze();
++    expect(detail.violations).toEqual([]);
++  });
++
++  for (const width of [320, 375, 390, 480]) {
++    test(`at ${width}px the reason does not overlap the delay badge or the gate number`, async ({ page }) => {
++      await page.setViewportSize({ width, height: 844 });
++      await page.goto('/');
++
++      const card = page.locator('[data-flight-number="AI-503"]');
++      const reason = await boxOf(card.getByTestId('delay-reason'), 'reason');
++      const badge = await boxOf(card.getByTestId('delay-badge'), 'delay badge');
++      const gate = await boxOf(card.getByTestId('gate-number'), 'gate number');
++
++      expect(intersects(reason, badge), 'reason vs delay badge').toBe(false);
++      expect(intersects(reason, gate), 'reason vs gate number').toBe(false);
++    });
++  }
++});

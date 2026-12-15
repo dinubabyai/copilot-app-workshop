@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "gate-board",
+      "displayName": "Gate board",
+      "description": "View and manage fictional DEL departures at gates 12, 14, 15, and 17.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "apiPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        }
+      },
+      "actions": [
+        {
+          "name": "list_departures",
+          "description": "List active departures on the board, including scheduled and estimated times in UTC."
+        },
+        {
+          "name": "reassign_flight",
+          "description": "Move a flight to a board gate without overriding gate conflicts.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["flightNumber", "gate"],
+            "properties": {
+              "flightNumber": { "type": "string", "pattern": "^AI-[0-9]{2,4}$" },
+              "gate": { "enum": ["12", "14", "15", "17"] }
+            }
+          }
+        },
+        {
+          "name": "retime_flight",
+          "description": "Set a flight's estimated departure by specifying minutes after its original schedule; uses the API's DELAYED status.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["flightNumber", "delayMinutes"],
+            "properties": {
+              "flightNumber": { "type": "string", "pattern": "^AI-[0-9]{2,4}$" },
+              "delayMinutes": { "type": "integer", "minimum": 0, "maximum": 1440 }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

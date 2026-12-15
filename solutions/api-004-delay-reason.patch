@@ -1,0 +1,617 @@
+diff --git a/README.md b/README.md
+index 506e1ae..59222e0 100644
+--- a/README.md
++++ b/README.md
+@@ -17,8 +17,12 @@ Try it:
+ 
+ ```bash
+ curl localhost:3000/api/flights?status=DELAYED
++curl 'localhost:3000/api/flights?delayReason=WEATHER'
+ curl localhost:3000/api/flights/AI-503/events
+ curl localhost:3000/api/stats/on-time
++curl -X PATCH localhost:3000/api/flights/AI-173/status \
++  -H 'x-api-key: dev-ops-key' -H 'content-type: application/json' \
++  -d '{"status":"DELAYED","delayMinutes":45,"delayReason":"CREW"}'
+ curl -X PATCH localhost:3000/api/flights/AI-503/gate \
+   -H 'x-api-key: dev-ops-key' -H 'content-type: application/json' -d '{"gate":"16"}'
+ ```
+@@ -46,10 +50,10 @@ Full contract: [`docs/openapi.yaml`](docs/openapi.yaml).
+ 
+ | Method | Path | Auth | Description |
+ | --- | --- | --- | --- |
+-| GET | `/api/flights` | – | Departures, filter by `status`, `gate`, `destination`, `q` |
++| GET | `/api/flights` | – | Departures, filter by `status`, `delayReason`, `gate`, `destination`, `q` |
+ | GET | `/api/flights/:flightNumber` | – | One flight |
+ | GET | `/api/flights/:flightNumber/events` | – | Status / gate / delay timeline |
+-| PATCH | `/api/flights/:flightNumber/status` | key | Status transitions (state machine), delays, cancellations |
++| PATCH | `/api/flights/:flightNumber/status` | key | Status transitions (state machine), delays (optional `delayReason`), cancellations |
+ | PATCH | `/api/flights/:flightNumber/gate` | key | Gate change with 45-min conflict check + passenger notifications |
+ | GET | `/api/flights/:flightNumber/passengers` | key | Manifest (PII) |
+ | GET | `/api/flights/:flightNumber/manifest.csv` | key | Manifest CSV export |
+@@ -71,6 +75,7 @@ routes (zod validation, auth) ──► services ──► repositories ──
+ ```
+ 
+ - **Flight status** follows a state machine (`SCHEDULED → BOARDING → DEPARTED → ARRIVED`, with `DELAYED` / `CANCELLED`). Delays recalculate estimated times and raise ops alerts (INFO / WARNING / CRITICAL, de-duplicated for 10 minutes).
++- **Delay reason**: every flight has `delayReason` (`WEATHER`, `ATC`, `TECHNICAL`, `CREW`, `LATE_INBOUND` or `null`). Send it with a `DELAYED` status update; it is rejected (`400`) with any other status, kept by a repeated `DELAYED` update that omits it, and reset to `null` when the flight leaves `DELAYED`. The delay event and ops alert mention it, e.g. `(reason: WEATHER)`.
+ - **Notifications** fan out to each passenger's preferred channels, dispatch asynchronously with jitter and retries, and are recorded with their delivery status.
+ - **Migrations** live in `src/store/migrations/`, each with `up` and `down`. Run `npm run db:migrate -- data.json [version]` to migrate a snapshot up or down.
+ - **PII**: the logger redacts `name`, `pnr`, `email` and `phone`; the request logger never logs query strings.
+diff --git a/docs/openapi.yaml b/docs/openapi.yaml
+index 718186b..6961abc 100644
+--- a/docs/openapi.yaml
++++ b/docs/openapi.yaml
+@@ -43,8 +43,13 @@ components:
+     FlightStatus:
+       type: string
+       enum: [SCHEDULED, BOARDING, DELAYED, DEPARTED, CANCELLED, ARRIVED]
++    DelayReason:
++      type: string
++      enum: [WEATHER, ATC, TECHNICAL, CREW, LATE_INBOUND]
++      description: Standard reason code for a delay. Translating it to plain language is up to the client.
+     Flight:
+       type: object
++      required: [delayReason]
+       properties:
+         id: { type: string, example: AI-503-2026-12-16 }
+         flightNumber: { type: string, example: AI-503 }
+@@ -59,6 +64,11 @@ components:
+         gate: { type: string, example: '12' }
+         status: { $ref: '#/components/schemas/FlightStatus' }
+         delayMinutes: { type: integer, example: 40 }
++        delayReason:
++          nullable: true
++          allOf: [{ $ref: '#/components/schemas/DelayReason' }]
++          description: Always present. Reason for the delay, or null when the flight is not DELAYED or no reason was recorded.
++          example: WEATHER
+         aircraft:
+           type: object
+           properties:
+@@ -127,6 +137,7 @@ paths:
+       summary: List today's departures
+       parameters:
+         - { name: status, in: query, schema: { $ref: '#/components/schemas/FlightStatus' } }
++        - { name: delayReason, in: query, description: Only flights delayed for this reason, schema: { $ref: '#/components/schemas/DelayReason' } }
+         - { name: gate, in: query, schema: { type: string, example: '12' } }
+         - { name: destination, in: query, schema: { type: string, example: BLR } }
+         - { name: q, in: query, description: Free text (flight number or city), schema: { type: string, maxLength: 40 } }
+@@ -173,8 +184,13 @@ paths:
+               properties:
+                 status: { $ref: '#/components/schemas/FlightStatus' }
+                 delayMinutes: { type: integer, minimum: 0, maximum: 1440, description: Required when status is DELAYED }
++                delayReason:
++                  allOf: [{ $ref: '#/components/schemas/DelayReason' }]
++                  description: >-
++                    Optional, and only allowed when status is DELAYED (otherwise 400). A repeated DELAYED update
++                    without it keeps the previous reason; leaving DELAYED resets the reason to null.
+       responses:
+-        '200': { description: Updated flight }
++        '200': { description: Updated flight (includes delayReason) }
+         '400': { $ref: '#/components/responses/Error' }
+         '401': { $ref: '#/components/responses/Error' }
+         '409': { description: Illegal status transition }
+diff --git a/src/data/seed-flights.json b/src/data/seed-flights.json
+index 9645950..c3ebda2 100644
+--- a/src/data/seed-flights.json
++++ b/src/data/seed-flights.json
+@@ -2,18 +2,18 @@
+   {"flightNumber":"AI-101","origin":"DEL","destination":"JFK","departure":"02:10","durationMin":960,"gate":"12","status":"DEPARTED","delayMinutes":0,"aircraft":"B777-300ER","registration":"VT-ALJ"},
+   {"flightNumber":"AI-111","origin":"DEL","destination":"LHR","departure":"03:05","durationMin":585,"gate":"14","status":"DEPARTED","delayMinutes":15,"aircraft":"B787-8","registration":"VT-ANP"},
+   {"flightNumber":"AI-865","origin":"DEL","destination":"BOM","departure":"03:40","durationMin":130,"gate":"15","status":"DEPARTED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTB"},
+-  {"flightNumber":"AI-503","origin":"DEL","destination":"BLR","departure":"04:30","durationMin":170,"gate":"12","status":"DELAYED","delayMinutes":40,"aircraft":"A320neo","registration":"VT-EXN"},
++  {"flightNumber":"AI-503","origin":"DEL","destination":"BLR","departure":"04:30","durationMin":170,"gate":"12","status":"DELAYED","delayMinutes":40,"delayReason":"WEATHER","aircraft":"A320neo","registration":"VT-EXN"},
+   {"flightNumber":"AI-439","origin":"DEL","destination":"HYD","departure":"05:00","durationMin":135,"gate":"17","status":"BOARDING","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXF"},
+   {"flightNumber":"AI-143","origin":"DEL","destination":"CDG","departure":"05:20","durationMin":570,"gate":"14","status":"BOARDING","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANR"},
+-  {"flightNumber":"AI-2803","origin":"DEL","destination":"MAA","departure":"05:45","durationMin":165,"gate":"15","status":"DELAYED","delayMinutes":25,"aircraft":"A321neo","registration":"VT-RTD"},
++  {"flightNumber":"AI-2803","origin":"DEL","destination":"MAA","departure":"05:45","durationMin":165,"gate":"15","status":"DELAYED","delayMinutes":25,"delayReason":"LATE_INBOUND","aircraft":"A321neo","registration":"VT-RTD"},
+   {"flightNumber":"AI-173","origin":"DEL","destination":"SFO","departure":"06:15","durationMin":945,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"B777-200LR","registration":"VT-AEF"},
+   {"flightNumber":"AI-805","origin":"DEL","destination":"CCU","departure":"06:40","durationMin":140,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXR"},
+-  {"flightNumber":"AI-915","origin":"DEL","destination":"DXB","departure":"07:10","durationMin":220,"gate":"14","status":"DELAYED","delayMinutes":75,"aircraft":"A321neo","registration":"VT-RTF"},
++  {"flightNumber":"AI-915","origin":"DEL","destination":"DXB","departure":"07:10","durationMin":220,"gate":"14","status":"DELAYED","delayMinutes":75,"delayReason":"ATC","aircraft":"A321neo","registration":"VT-RTF"},
+   {"flightNumber":"AI-301","origin":"DEL","destination":"SYD","departure":"07:35","durationMin":750,"gate":"15","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-9","registration":"VT-AWA"},
+   {"flightNumber":"AI-475","origin":"DEL","destination":"PNQ","departure":"08:00","durationMin":125,"gate":"17","status":"CANCELLED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXH"},
+   {"flightNumber":"AI-381","origin":"DEL","destination":"SIN","departure":"08:30","durationMin":340,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"A350-900","registration":"VT-JRA"},
+   {"flightNumber":"AI-2415","origin":"DEL","destination":"GOI","departure":"09:05","durationMin":150,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"A320neo","registration":"VT-EXK"},
+-  {"flightNumber":"AI-127","origin":"DEL","destination":"ORD","departure":"09:40","durationMin":900,"gate":"15","status":"DELAYED","delayMinutes":35,"aircraft":"B777-300ER","registration":"VT-ALM"},
++  {"flightNumber":"AI-127","origin":"DEL","destination":"ORD","departure":"09:40","durationMin":900,"gate":"15","status":"DELAYED","delayMinutes":35,"delayReason":"TECHNICAL","aircraft":"B777-300ER","registration":"VT-ALM"},
+   {"flightNumber":"AI-543","origin":"DEL","destination":"COK","departure":"10:10","durationMin":195,"gate":"17","status":"SCHEDULED","delayMinutes":0,"aircraft":"A321neo","registration":"VT-RTH"},
+   {"flightNumber":"AI-315","origin":"DEL","destination":"HKG","departure":"10:45","durationMin":330,"gate":"12","status":"SCHEDULED","delayMinutes":0,"aircraft":"B787-8","registration":"VT-ANS"},
+   {"flightNumber":"AI-9643","origin":"DEL","destination":"JAI","departure":"11:20","durationMin":60,"gate":"14","status":"SCHEDULED","delayMinutes":0,"aircraft":"ATR 72-600","registration":"VT-AIX"},
+diff --git a/src/data/seed.ts b/src/data/seed.ts
+index 369f221..cde3919 100644
+--- a/src/data/seed.ts
++++ b/src/data/seed.ts
+@@ -1,5 +1,6 @@
+ import { createRequire } from 'node:module';
+ import type {
++  DelayReason,
+   Flight,
+   FlightEvent,
+   FlightStatus,
+@@ -19,6 +20,8 @@ interface SeedFlight {
+   gate: string;
+   status: FlightStatus;
+   delayMinutes: number;
++  /** Omitted for flights without a delay reason. */
++  delayReason?: DelayReason;
+   aircraft: string;
+   registration: string;
+ }
+@@ -70,6 +73,7 @@ export function buildSeedFlights(date: string = todayUtc()): Flight[] {
+       gate: s.gate,
+       status: s.status,
+       delayMinutes: s.delayMinutes,
++      delayReason: s.delayReason ?? null,
+       aircraft: { type: s.aircraft, registration: s.registration },
+       updatedAt: addMinutes(scheduledDeparture, -120),
+     };
+@@ -116,7 +120,8 @@ function seedEvents(flight: Flight): FlightEvent[] {
+   });
+   const events = [ev('STATUS_CHANGED', 'Flight scheduled', at(-24 * 60), 1)];
+   if (flight.delayMinutes > 0) {
+-    events.push(ev('DELAY_UPDATED', `Departure delayed by ${flight.delayMinutes} minutes`, at(-90), 2));
++    const reason = flight.delayReason ? ` (reason: ${flight.delayReason})` : '';
++    events.push(ev('DELAY_UPDATED', `Departure delayed by ${flight.delayMinutes} minutes${reason}`, at(-90), 2));
+   }
+   if (['BOARDING', 'DEPARTED', 'ARRIVED'].includes(flight.status)) {
+     events.push(ev('BOARDING_STARTED', `Boarding started at gate ${flight.gate}`, at(flight.delayMinutes - 40), 3));
+diff --git a/src/domain/types.ts b/src/domain/types.ts
+index 6428feb..2a5c4e7 100644
+--- a/src/domain/types.ts
++++ b/src/domain/types.ts
+@@ -8,6 +8,9 @@ export const FLIGHT_STATUSES = [
+ ] as const;
+ export type FlightStatus = (typeof FLIGHT_STATUSES)[number];
+ 
++export const DELAY_REASONS = ['WEATHER', 'ATC', 'TECHNICAL', 'CREW', 'LATE_INBOUND'] as const;
++export type DelayReason = (typeof DELAY_REASONS)[number];
++
+ export interface Airport {
+   code: string;
+   city: string;
+@@ -29,6 +32,8 @@ export interface Flight {
+   gate: string;
+   status: FlightStatus;
+   delayMinutes: number;
++  /** Standard reason for the delay; always present, `null` unless the flight is DELAYED with a reason. */
++  delayReason: DelayReason | null;
+   aircraft: { type: string; registration: string };
+   updatedAt: string;
+ }
+diff --git a/src/routes/schemas.ts b/src/routes/schemas.ts
+index f75d6bb..1474140 100644
+--- a/src/routes/schemas.ts
++++ b/src/routes/schemas.ts
+@@ -1,5 +1,5 @@
+ import { z } from 'zod';
+-import { FLIGHT_STATUSES } from '../domain/types.js';
++import { DELAY_REASONS, FLIGHT_STATUSES } from '../domain/types.js';
+ 
+ export const flightNumberParam = z.object({
+   flightNumber: z
+@@ -10,6 +10,7 @@ export const flightNumberParam = z.object({
+ 
+ export const flightListQuery = z.object({
+   status: z.enum(FLIGHT_STATUSES).optional(),
++  delayReason: z.enum(DELAY_REASONS).optional(),
+   gate: z.string().regex(/^\d{1,2}$/).optional(),
+   destination: z.string().regex(/^[A-Za-z]{3}$/).optional(),
+   q: z.string().trim().max(40).optional(),
+@@ -19,10 +20,15 @@ export const statusUpdateBody = z
+   .object({
+     status: z.enum(FLIGHT_STATUSES),
+     delayMinutes: z.number().int().min(0).max(24 * 60).optional(),
++    delayReason: z.enum(DELAY_REASONS).optional(),
+   })
+   .refine((b) => b.status !== 'DELAYED' || b.delayMinutes !== undefined, {
+     message: 'delayMinutes is required when status is DELAYED',
+     path: ['delayMinutes'],
++  })
++  .refine((b) => b.delayReason === undefined || b.status === 'DELAYED', {
++    message: 'delayReason is only allowed when status is DELAYED',
++    path: ['delayReason'],
+   });
+ 
+ export const gateChangeBody = z.object({
+diff --git a/src/services/flightService.ts b/src/services/flightService.ts
+index 0609abd..933436a 100644
+--- a/src/services/flightService.ts
++++ b/src/services/flightService.ts
+@@ -1,4 +1,4 @@
+-import type { Flight, FlightEvent, FlightStatus, OpsAlert } from '../domain/types.js';
++import type { DelayReason, Flight, FlightEvent, FlightStatus, OpsAlert } from '../domain/types.js';
+ import type { FlightFilter, Repositories } from '../store/repositories.js';
+ import { conflict, notFound } from '../utils/errors.js';
+ import { newId } from '../utils/ids.js';
+@@ -19,6 +19,12 @@ const ALLOWED_TRANSITIONS: Record<FlightStatus, FlightStatus[]> = {
+ export interface StatusUpdate {
+   status: FlightStatus;
+   delayMinutes?: number;
++  delayReason?: DelayReason;
++}
++
++/** " (reason: WEATHER)" when the flight has a delay reason, otherwise "". */
++function reasonSuffix(reason: DelayReason | null): string {
++  return reason ? ` (reason: ${reason})` : '';
+ }
+ 
+ export class FlightService {
+@@ -56,10 +62,13 @@ export class FlightService {
+     const nowIso = this.now().toISOString();
+     const delayMinutes =
+       update.status === 'DELAYED' ? (update.delayMinutes ?? flight.delayMinutes) : flight.delayMinutes;
++    // The reason only lives while the flight is DELAYED: a repeated DELAYED update without a reason keeps it.
++    const delayReason = update.status === 'DELAYED' ? (update.delayReason ?? flight.delayReason) : null;
+     const updated: Flight = {
+       ...flight,
+       status: update.status,
+       delayMinutes,
++      delayReason,
+       estimatedDeparture: addMinutes(flight.scheduledDeparture, delayMinutes),
+       estimatedArrival: addMinutes(flight.scheduledArrival, delayMinutes),
+       updatedAt: nowIso,
+@@ -85,7 +94,7 @@ export class FlightService {
+         id: newId('evt'),
+         flightNumber: flight.flightNumber,
+         type: 'DELAY_UPDATED',
+-        message: `Departure delayed by ${updated.delayMinutes} minutes`,
++        message: `Departure delayed by ${updated.delayMinutes} minutes${reasonSuffix(updated.delayReason)}`,
+         occurredAt: nowIso,
+       });
+ 
+@@ -113,7 +122,8 @@ export class FlightService {
+           target,
+           message:
+             `${flight.flightNumber} ${flight.origin.code}-${flight.destination.code} delayed ` +
+-            `${updated.delayMinutes} min (was ${flight.delayMinutes}). New ETD ${updated.estimatedDeparture.slice(11, 16)} UTC, gate ${updated.gate}.`,
++            `${updated.delayMinutes} min (was ${flight.delayMinutes})${reasonSuffix(updated.delayReason)}. ` +
++            `New ETD ${updated.estimatedDeparture.slice(11, 16)} UTC, gate ${updated.gate}.`,
+           createdAt: nowIso,
+         };
+         this.repos.opsAlerts.add(alert);
+@@ -122,6 +132,7 @@ export class FlightService {
+           severity,
+           target,
+           delayMinutes: updated.delayMinutes,
++          delayReason: updated.delayReason,
+         });
+       } else {
+         this.logger.debug('ops.delay_alert_suppressed', { flightNumber: flight.flightNumber, severity });
+@@ -140,6 +151,7 @@ export class FlightService {
+       from: flight.status,
+       to: updated.status,
+       delayMinutes: updated.delayMinutes,
++      delayReason: updated.delayReason,
+     });
+     return updated;
+   }
+diff --git a/src/store/migrations/004_delay_reason.ts b/src/store/migrations/004_delay_reason.ts
+new file mode 100644
+index 0000000..2dbe316
+--- /dev/null
++++ b/src/store/migrations/004_delay_reason.ts
+@@ -0,0 +1,23 @@
++import type { Flight } from '../../domain/types.js';
++import { table } from '../database.js';
++import type { Migration } from './types.js';
++
++type LegacyFlight = Omit<Flight, 'delayReason'> & Partial<Pick<Flight, 'delayReason'>>;
++
++/** Adds delayReason to every flight; existing flights have no recorded reason, so they get `null`. */
++export const delayReason: Migration = {
++  version: 4,
++  name: 'delay_reason',
++  up(db) {
++    const flights = table(db, 'flights') as Map<string, LegacyFlight>;
++    for (const f of flights.values()) {
++      f.delayReason ??= null;
++    }
++  },
++  down(db) {
++    const flights = table(db, 'flights') as Map<string, LegacyFlight>;
++    for (const f of flights.values()) {
++      delete f.delayReason;
++    }
++  },
++};
+diff --git a/src/store/migrations/index.ts b/src/store/migrations/index.ts
+index 97e502a..7b12f11 100644
+--- a/src/store/migrations/index.ts
++++ b/src/store/migrations/index.ts
+@@ -2,9 +2,15 @@ import type { Database } from '../database.js';
+ import { initial } from './001_initial.js';
+ import { passengerNotificationPreferences } from './002_passenger_notification_preferences.js';
+ import { opsAlerts } from './003_ops_alerts.js';
++import { delayReason } from './004_delay_reason.js';
+ import type { Migration } from './types.js';
+ 
+-export const MIGRATIONS: readonly Migration[] = [initial, passengerNotificationPreferences, opsAlerts];
++export const MIGRATIONS: readonly Migration[] = [
++  initial,
++  passengerNotificationPreferences,
++  opsAlerts,
++  delayReason,
++];
+ 
+ export const LATEST_SCHEMA_VERSION = MIGRATIONS.at(-1)?.version ?? 0;
+ 
+diff --git a/src/store/repositories.ts b/src/store/repositories.ts
+index d41383b..934f792 100644
+--- a/src/store/repositories.ts
++++ b/src/store/repositories.ts
+@@ -1,4 +1,5 @@
+ import type {
++  DelayReason,
+   Flight,
+   FlightEvent,
+   FlightStatus,
+@@ -15,6 +16,7 @@ function foldForSearch(value: string): string {
+ 
+ export interface FlightFilter {
+   status?: FlightStatus;
++  delayReason?: DelayReason;
+   gate?: string;
+   destination?: string;
+   q?: string;
+@@ -27,6 +29,7 @@ export class FlightRepository {
+     const q = filter.q?.trim().toLowerCase();
+     return [...table(this.db, 'flights').values()]
+       .filter((f) => !filter.status || f.status === filter.status)
++      .filter((f) => !filter.delayReason || f.delayReason === filter.delayReason)
+       .filter((f) => !filter.gate || f.gate === filter.gate)
+       .filter((f) => !filter.destination || f.destination.code === filter.destination.toUpperCase())
+       .filter(
+diff --git a/tests/flightStatus.test.ts b/tests/flightStatus.test.ts
+index f6b4c1b..de44d47 100644
+--- a/tests/flightStatus.test.ts
++++ b/tests/flightStatus.test.ts
+@@ -1,5 +1,6 @@
+ import request from 'supertest';
+ import { describe, expect, it } from 'vitest';
++import { createLogger } from '../src/utils/logger.js';
+ import { auth, buildTestApp } from './helpers.js';
+ 
+ describe('PATCH /api/flights/:flightNumber/status', () => {
+@@ -78,6 +79,79 @@ describe('delay ops alerts', () => {
+   });
+ });
+ 
++describe('delay reason', () => {
++  const patchStatus = (app: ReturnType<typeof buildTestApp>['app'], flight: string, body: object) =>
++    request(app).patch(`/api/flights/${flight}/status`).set(auth).send(body);
++
++  it('stores the reason, returns it and puts it on the timeline event and ops alert', async () => {
++    const { app, repos } = buildTestApp();
++    const res = await patchStatus(app, 'AI-173', { status: 'DELAYED', delayMinutes: 45, delayReason: 'CREW' }).expect(200);
++    expect(res.body.data).toMatchObject({ status: 'DELAYED', delayMinutes: 45, delayReason: 'CREW' });
++    expect(repos.events.forFlight('AI-173').at(-1)).toMatchObject({
++      type: 'DELAY_UPDATED',
++      message: 'Departure delayed by 45 minutes (reason: CREW)',
++    });
++    expect(repos.opsAlerts.forFlight('AI-173')[0]?.message).toContain('(reason: CREW)');
++    const stored = await request(app).get('/api/flights/AI-173').expect(200);
++    expect(stored.body.data.delayReason).toBe('CREW');
++  });
++
++  it('keeps old clients working: no reason means null and the old messages', async () => {
++    const { app, repos } = buildTestApp();
++    const res = await patchStatus(app, 'AI-805', { status: 'DELAYED', delayMinutes: 20 }).expect(200);
++    expect(res.body.data.delayReason).toBeNull();
++    expect(repos.events.forFlight('AI-805').at(-1)?.message).toBe('Departure delayed by 20 minutes');
++    expect(repos.opsAlerts.forFlight('AI-805')[0]?.message).not.toContain('reason');
++  });
++
++  it('rejects a reason unless the status is DELAYED', async () => {
++    const { app, repos } = buildTestApp();
++    const res = await patchStatus(app, 'AI-173', { status: 'BOARDING', delayReason: 'CREW' }).expect(400);
++    expect(res.body.error).toMatchObject({
++      code: 'VALIDATION_ERROR',
++      details: [{ path: 'delayReason', message: 'delayReason is only allowed when status is DELAYED' }],
++    });
++    expect(repos.flights.findByNumber('AI-173')?.status).toBe('SCHEDULED');
++  });
++
++  it('rejects unknown and null reasons', async () => {
++    const { app } = buildTestApp();
++    for (const delayReason of ['RAIN', null]) {
++      const res = await patchStatus(app, 'AI-173', { status: 'DELAYED', delayMinutes: 45, delayReason }).expect(400);
++      expect(res.body.error).toMatchObject({ code: 'VALIDATION_ERROR', details: [{ path: 'delayReason' }] });
++    }
++  });
++
++  it.each(['BOARDING', 'CANCELLED'] as const)('resets the reason to null when a delayed flight moves to %s', async (status) => {
++    const { app } = buildTestApp();
++    const res = await patchStatus(app, 'AI-503', { status }).expect(200);
++    expect(res.body.data).toMatchObject({ status, delayReason: null });
++    const stored = await request(app).get('/api/flights/AI-503').expect(200);
++    expect(stored.body.data.delayReason).toBeNull();
++  });
++
++  it('keeps the previous reason on a repeated DELAYED update without one, even with a smaller delay', async () => {
++    const { app, repos } = buildTestApp();
++    const res = await patchStatus(app, 'AI-503', { status: 'DELAYED', delayMinutes: 20 }).expect(200);
++    expect(res.body.data).toMatchObject({ delayMinutes: 20, delayReason: 'WEATHER' });
++    expect(repos.events.forFlight('AI-503').at(-1)?.message).toBe('Departure delayed by 20 minutes (reason: WEATHER)');
++  });
++
++  it('replaces the reason on a repeated DELAYED update that carries one', async () => {
++    const { app } = buildTestApp();
++    const res = await patchStatus(app, 'AI-503', { status: 'DELAYED', delayMinutes: 60, delayReason: 'ATC' }).expect(200);
++    expect(res.body.data.delayReason).toBe('ATC');
++  });
++
++  it('logs the delay reason with the status update', async () => {
++    const lines: string[] = [];
++    const { app } = buildTestApp({ logger: createLogger('debug', (line) => lines.push(line)) });
++    await patchStatus(app, 'AI-173', { status: 'DELAYED', delayMinutes: 45, delayReason: 'CREW' }).expect(200);
++    const updated = lines.map((l) => JSON.parse(l)).find((e) => e.msg === 'flight.status_updated');
++    expect(updated).toMatchObject({ flightNumber: 'AI-173', delayReason: 'CREW' });
++  });
++});
++
+ describe('cancellations', () => {
+   it('queues a cancellation notice for every passenger on every preferred channel', async () => {
+     const { app, repos, queue } = buildTestApp();
+diff --git a/tests/flights.test.ts b/tests/flights.test.ts
+index 87162c7..62efe70 100644
+--- a/tests/flights.test.ts
++++ b/tests/flights.test.ts
+@@ -33,6 +33,34 @@ describe('GET /api/flights', () => {
+     const res = await request(app).get('/api/flights?status=LATE').expect(400);
+     expect(res.body.error.code).toBe('VALIDATION_ERROR');
+   });
++
++  it('always returns delayReason, seeded on the four delayed flights and null elsewhere', async () => {
++    const res = await request(app).get('/api/flights').expect(200);
++    const reasons = Object.fromEntries(
++      res.body.data.map((f: { flightNumber: string; delayReason: unknown }) => [f.flightNumber, f.delayReason]),
++    );
++    const nonNull = Object.fromEntries(Object.entries(reasons).filter(([, reason]) => reason !== null));
++    expect(nonNull).toEqual({
++      'AI-503': 'WEATHER',
++      'AI-2803': 'LATE_INBOUND',
++      'AI-915': 'ATC',
++      'AI-127': 'TECHNICAL',
++    });
++    expect(Object.values(reasons).every((reason) => reason !== undefined)).toBe(true);
++  });
++
++  it('filters by delay reason', async () => {
++    const res = await request(app).get('/api/flights?delayReason=WEATHER').expect(200);
++    expect(res.body.data.map((f: { flightNumber: string }) => f.flightNumber)).toEqual(['AI-503']);
++
++    const none = await request(app).get('/api/flights?delayReason=CREW').expect(200);
++    expect(none.body.data).toEqual([]);
++  });
++
++  it('rejects an unknown delay reason filter', async () => {
++    const res = await request(app).get('/api/flights?delayReason=RAIN').expect(400);
++    expect(res.body.error).toMatchObject({ code: 'VALIDATION_ERROR', details: [{ path: 'delayReason' }] });
++  });
+ });
+ 
+ describe('GET /api/flights/:flightNumber', () => {
+@@ -50,6 +78,13 @@ describe('GET /api/flights/:flightNumber', () => {
+     });
+   });
+ 
++  it('returns the delay reason of a delayed flight and null for one without', async () => {
++    const delayed = await request(app).get('/api/flights/AI-503').expect(200);
++    expect(delayed.body.data.delayReason).toBe('WEATHER');
++    const departed = await request(app).get('/api/flights/AI-101').expect(200);
++    expect(departed.body.data).toHaveProperty('delayReason', null);
++  });
++
+   it('accepts flight numbers without a dash', async () => {
+     await request(app).get('/api/flights/ai503').expect(200);
+   });
+@@ -62,6 +97,7 @@ describe('GET /api/flights/:flightNumber', () => {
+   it('returns the event timeline', async () => {
+     const res = await request(app).get('/api/flights/AI-503/events').expect(200);
+     expect(res.body.data.map((e: { type: string }) => e.type)).toEqual(['STATUS_CHANGED', 'DELAY_UPDATED']);
++    expect(res.body.data[1].message).toBe('Departure delayed by 40 minutes (reason: WEATHER)');
+   });
+ });
+ 
+@@ -70,7 +106,7 @@ describe('misc endpoints', () => {
+ 
+   it('reports health and schema version', async () => {
+     const res = await request(app).get('/api/health').expect(200);
+-    expect(res.body).toEqual({ status: 'ok', schemaVersion: 3 });
++    expect(res.body).toEqual({ status: 'ok', schemaVersion: 4 });
+   });
+ 
+   it('lists gates with their flights', async () => {
+diff --git a/tests/migrations.test.ts b/tests/migrations.test.ts
+index b0de081..a7f8a32 100644
+--- a/tests/migrations.test.ts
++++ b/tests/migrations.test.ts
+@@ -1,13 +1,21 @@
++import request from 'supertest';
+ import { describe, expect, it } from 'vitest';
+ import { seedDatabase } from '../src/data/seed.js';
+-import { createEmptyDatabase, table } from '../src/store/database.js';
++import type { Flight } from '../src/domain/types.js';
++import { createEmptyDatabase, table, type Database } from '../src/store/database.js';
+ import { LATEST_SCHEMA_VERSION, migrateTo } from '../src/store/migrations/index.js';
+ import { fromSnapshot, toSnapshot } from '../src/store/snapshot.js';
++import { buildTestApp } from './helpers.js';
+ 
+ describe('migrations', () => {
+   it('migrates an empty database to the latest version', () => {
+     const db = createEmptyDatabase();
+-    expect(migrateTo(db)).toEqual(['up:1_initial', 'up:2_passenger_notification_preferences', 'up:3_ops_alerts']);
++    expect(migrateTo(db)).toEqual([
++      'up:1_initial',
++      'up:2_passenger_notification_preferences',
++      'up:3_ops_alerts',
++      'up:4_delay_reason',
++    ]);
+     expect(db.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+   });
+ 
+@@ -17,7 +25,11 @@ describe('migrations', () => {
+     seedDatabase(db, '2026-12-16');
+     const before = table(db, 'passengers').size;
+ 
+-    expect(migrateTo(db, 1)).toEqual(['down:3_ops_alerts', 'down:2_passenger_notification_preferences']);
++    expect(migrateTo(db, 1)).toEqual([
++      'down:4_delay_reason',
++      'down:3_ops_alerts',
++      'down:2_passenger_notification_preferences',
++    ]);
+     expect([...table(db, 'passengers').values()][0]).not.toHaveProperty('notificationPreferences');
+ 
+     migrateTo(db);
+@@ -37,3 +49,52 @@ describe('migrations', () => {
+     expect(table(restored, 'flights').size).toBe(20);
+   });
+ });
++
++describe('migration 004_delay_reason', () => {
++  /** A v3 database as the old schema wrote it: flights have no delayReason property. */
++  function schemaV3Database(): Database {
++    const db = createEmptyDatabase();
++    migrateTo(db, 3);
++    seedDatabase(db, '2026-12-16');
++    for (const flight of table(db, 'flights').values()) {
++      delete (flight as Partial<Flight>).delayReason;
++    }
++    return db;
++  }
++
++  it('up backfills delayReason: null on every existing flight', () => {
++    const db = schemaV3Database();
++    expect(migrateTo(db)).toEqual(['up:4_delay_reason']);
++    const flights = [...table(db, 'flights').values()];
++    expect(flights).toHaveLength(20);
++    expect(flights.every((f) => f.delayReason === null)).toBe(true);
++  });
++
++  it('down removes the field without losing flights, and up round-trips', () => {
++    const db = createEmptyDatabase();
++    migrateTo(db);
++    seedDatabase(db, '2026-12-16');
++
++    expect(migrateTo(db, 3)).toEqual(['down:4_delay_reason']);
++    const rolledBack = [...table(db, 'flights').values()];
++    expect(rolledBack).toHaveLength(20);
++    expect(rolledBack.every((f) => !('delayReason' in f))).toBe(true);
++
++    migrateTo(db);
++    const restored = [...table(db, 'flights').values()];
++    expect(restored).toHaveLength(20);
++    expect(restored.every((f) => f.delayReason === null)).toBe(true);
++  });
++
++  it('loads a schema v3 snapshot and migrates it on startup', async () => {
++    const snapshot = JSON.parse(JSON.stringify(toSnapshot(schemaV3Database())));
++    expect(snapshot.schemaVersion).toBe(3);
++
++    const { app, db } = buildTestApp({ db: fromSnapshot(snapshot) });
++    expect(db.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
++    const res = await request(app).get('/api/flights/AI-503').expect(200);
++    expect(res.body.data.delayReason).toBeNull();
++    const all = await request(app).get('/api/flights').expect(200);
++    expect(all.body.data.every((f: { delayReason: unknown }) => f.delayReason === null)).toBe(true);
++  });
++});

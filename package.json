@@ -1,0 +1,19 @@
+{
+  "name": "copilot-app-workshop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hands-on workshop for the GitHub Copilot app, built on a flight operations codebase.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "bootstrap": "node scripts/workshop.mjs bootstrap",
+    "preflight": "node scripts/workshop.mjs preflight",
+    "teardown": "node scripts/workshop.mjs teardown",
+    "test": "node --test scripts/test/workshop.test.mjs",
+    "check": "node scripts/check.mjs",
+    "sync-snapshots": "node scripts/sync-snapshots.mjs",
+    "docs:serve": "mkdocs serve",
+    "docs:build": "mkdocs build --strict"
+  },
+  "license": "MIT"
+}
