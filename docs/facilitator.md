@@ -26,7 +26,7 @@ then return to **module 4, part D** to review the results. Nobody waits.
 2. **Three days before:** send learners this message:
 
     > Please complete **module 0 (Prerequisites)** and **module 1 (Install the Copilot app)** from the workshop site before the session:
-    > `https://YOUR-ORG.github.io/copilot-app-workshop/`. You need a Copilot Pro/Pro+/Business/Enterprise licence, Node 20+, git and the GitHub CLI.
+    > <https://sidlabs-platform.github.io/copilot-app-workshop/>. You need a Copilot Pro/Pro+/Business/Enterprise licence, Node 20+, git and the GitHub CLI.
     > If you use Copilot from work, ask your admin to read the "Enterprise admin checklist" page.
 
 3. **One day before:** run `node scripts/workshop.mjs bootstrap --yes` yourself in the organization, click through modules 5–7 once, then `teardown`.

@@ -73,7 +73,7 @@ Make sure your account, your company policies and your tools are ready, so nothi
 9. 🧭 Choose a folder for the workshop and clone it:
 
     ```text
-    git clone WORKSHOP-REPO-URL
+    git clone https://github.com/sidlabs-platform/copilot-app-workshop.git
     cd copilot-app-workshop
     ```
 

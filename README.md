@@ -5,8 +5,8 @@ as a GitHub issue**, use the **cloud agent**, **review** and **fix** a broken pu
 Agent Merge, then set up **automations**, a **project** and a **canvas** — on a realistic flight-operations codebase, in **your own
 GitHub account** with **your own Copilot licence**.
 
-📖 **Follow the guide on the workshop site** (GitHub Pages): `https://<owner>.github.io/<this-repo>/`
-(or read the same pages in [`docs/`](docs/index.md)).
+📖 **Follow the guide on the workshop site:** **<https://sidlabs-platform.github.io/copilot-app-workshop/>**
+(or read the same pages in [`docs/`](docs/index.md)). The site is already hosted for you; there is nothing to deploy.
 
 ## Quick start
 
@@ -14,7 +14,7 @@ You need Node 20+, git, the [GitHub CLI](https://cli.github.com), a Copilot plan
 [GitHub Copilot app](https://github.com/features/ai/github-app).
 
 ```bash
-git clone <this repository>
+git clone https://github.com/sidlabs-platform/copilot-app-workshop.git
 cd copilot-app-workshop
 gh auth login --scopes repo,workflow
 node scripts/workshop.mjs preflight      # checks your machine and account
@@ -64,27 +64,11 @@ Also: [Troubleshooting](docs/troubleshooting.md) · [Cheat sheet](docs/cheatshee
 | `solutions/` | **Answer key** (patches) for facilitators — spoilers! |
 | `mkdocs.yml`, `requirements.txt`, `.github/workflows/pages.yml` | The Pages site |
 
-## Publishing this workshop (for the owner)
+## Hosting (maintainers only)
 
-1. Create the repository and push (choose the owner and visibility you want; see the note on licensing below):
-
-    ```bash
-    gh repo create YOUR-ORG/copilot-app-workshop --public --source . --push
-    ```
-
-2. Turn on Pages with GitHub Actions as the source, then run the workflow once:
-
-    ```bash
-    gh api repos/YOUR-ORG/copilot-app-workshop/pages -X POST -f build_type=workflow
-    gh workflow run pages.yml
-    ```
-
-    The site appears at `https://YOUR-ORG.github.io/copilot-app-workshop/`.
-
-> [!IMPORTANT]
-> `sample-app/` contains **copies of the source of two private repositories** (`sidlabs-platform/flight-ops-api` and
-> `-web`). Make this repository **public** only if you are allowed to publish that code. Pages on a private repository needs a
-> plan that supports it, and attendees must be able to read the repository (they clone it in module 0).
+Participants do **not** deploy anything: they clone this repository and follow <https://sidlabs-platform.github.io/copilot-app-workshop/>.
+The site is published from `main` of `sidlabs-platform/copilot-app-workshop` by [`.github/workflows/pages.yml`](.github/workflows/pages.yml)
+on every push that changes `docs/` or `mkdocs.yml` (Settings → Pages → Source: **GitHub Actions**).
 
 ## Maintaining
 

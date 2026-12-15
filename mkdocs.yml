@@ -1,8 +1,8 @@
 site_name: GitHub Copilot app workshop
 site_description: Hands-on guided workshop for the GitHub Copilot app, using a realistic flight operations codebase.
-site_url: !ENV [SITE_URL, ""]
-repo_url: !ENV [REPO_URL, ""]
-repo_name: workshop repository
+site_url: !ENV [SITE_URL, "https://sidlabs-platform.github.io/copilot-app-workshop/"]
+repo_url: !ENV [REPO_URL, "https://github.com/sidlabs-platform/copilot-app-workshop"]
+repo_name: sidlabs-platform/copilot-app-workshop
 edit_uri: ""
 docs_dir: docs
 use_directory_urls: true
